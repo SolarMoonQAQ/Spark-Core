@@ -1,0 +1,221 @@
+package cn.solarmoon.spark_core.gametest;
+
+import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.physics.PhysicsHost;
+import cn.solarmoon.spark_core.physics.body.CollisionGroups;
+import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
+import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
+import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
+import cn.solarmoon.spark_core.physics.level.PhysicsWorld;
+import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager;
+import cn.solarmoon.spark_core.util.InlineEventConsumer;
+import cn.solarmoon.spark_core.util.PPhase;
+import com.jme3.bullet.collision.PhysicsCollisionObject;
+import com.jme3.bullet.collision.shapes.BoxCollisionShape;
+import com.jme3.bullet.objects.PhysicsGhostObject;
+import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.simsilica.mathd.Vec3d;
+import kotlin.jvm.JvmClassMappingKt;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+@GameTestHolder("spark_core")
+@PrefixGameTestTemplate(false)
+public final class SparkPhysicsLifecycleGameTest {
+
+    /** 验证重复摘挂、宿主归属、快照射线与已摘除对象的永久解绑。 */
+    @GameTest(template = "empty_platform", batch = "sparkPhysicsLifecycle", timeoutTicks = 200)
+    public static void bodyAttachmentIsReversible(GameTestHelper helper) {
+        PhysicsLevel physics = SparkLevel.getPhysicsLevel(helper.getLevel());
+        PhysicsWorld world = physics.getWorld();
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 2, 2));
+        Vec3d center = new Vec3d(pos.getX() + 0.5, pos.getY() + 2.0, pos.getZ() + 0.5);
+        PhysicsHost host = new PhysicsHost() {
+            private final Map<String, PhysicsCollisionObject> bodies = new ConcurrentHashMap<>();
+
+            @Override
+            public PhysicsLevel getPhysicsLevel() { return physics; }
+
+            @Override
+            public Map<String, PhysicsCollisionObject> getAllPhysicsBodies() { return bodies; }
+        };
+
+        PhysicsRigidBody body = new PhysicsRigidBody(new BoxCollisionShape(0.5f), 1f);
+        body.setKinematic(true);
+        body.setCollisionGroup(CollisionGroups.PHYSICS_BODY);
+        body.setCollideWithGroups(CollisionGroups.NONE);
+        body.setPhysicsLocationDp(center);
+        PhysicsGhostObject ghost = new PhysicsGhostObject(new BoxCollisionShape(0.5f));
+        ghost.setCollisionGroup(CollisionGroups.TRIGGER);
+        ghost.setCollideWithGroups(CollisionGroups.NONE);
+        ghost.setPhysicsLocationDp(center);
+        AtomicInteger attachEvents = new AtomicInteger();
+        body.getEventHandlers().put(JvmClassMappingKt.getKotlinClass(PhysicsBodyEvent.AddToWorld.class),
+                List.of((InlineEventConsumer<PhysicsBodyEvent.AddToWorld>) event -> attachEvents.incrementAndGet()));
+        PhysicsBodyExtensionKt.setOwner(body, host);
+        PhysicsBodyExtensionKt.setOwner(ghost, host);
+
+        CompletableFuture<Void> attached = new CompletableFuture<>();
+        CompletableFuture<Void> detached = new CompletableFuture<>();
+        CompletableFuture<Void> reattached = new CompletableFuture<>();
+        helper.startSequence()
+                .thenExecute(() -> inPhysics(physics, attached, () -> {
+                    world.attachBody(body);
+                    world.attachBody(body);
+                    world.attachBody(ghost);
+                    world.attachBody(ghost);
+                    helper.assertTrue(world.contains(body) && world.contains(ghost), "刚体和触发体已挂入");
+                    helper.assertTrue(attachEvents.get() == 1, "重复挂入不能重复发送挂入事件");
+                    assertOwner(helper, body, host);
+                    assertOwner(helper, ghost, host);
+                }))
+                .thenWaitUntil(() -> assertCompleted(helper, attached))
+                .thenWaitUntil(() -> helper.assertTrue(snapshotContains(world, host, center), "等待快照反映首次挂入"))
+                .thenExecute(() -> inPhysics(physics, detached, () -> {
+                    world.detachBody(ghost);
+                    world.detachBody(ghost);
+                    world.detachBody(body);
+                    world.detachBody(body);
+                    helper.assertTrue(!body.isInWorld() && !ghost.isInWorld(), "物理对象已摘除");
+                    assertOwner(helper, body, host);
+                    assertOwner(helper, ghost, host);
+                }))
+                .thenWaitUntil(() -> assertCompleted(helper, detached))
+                .thenWaitUntil(() -> helper.assertTrue(!snapshotContains(world, host, center), "等待快照移除原刚体"))
+                .thenExecute(() -> inPhysics(physics, reattached, () -> {
+                    world.attachBody(body);
+                    world.attachBody(ghost);
+                    helper.assertTrue(world.contains(body) && world.contains(ghost), "原有对象已重新挂入");
+                    helper.assertTrue(attachEvents.get() == 2, "第二次实际挂入只发送一次事件");
+                    assertOwner(helper, body, host);
+                    assertOwner(helper, ghost, host);
+                }))
+                .thenWaitUntil(() -> assertCompleted(helper, reattached))
+                .thenWaitUntil(() -> helper.assertTrue(snapshotContains(world, host, center), "等待快照恢复原刚体"))
+                .thenExecute(() -> physics.submitImmediateTask(PPhase.ALL, () -> {
+                    world.detachBody(body);
+                    world.detachBody(ghost);
+                    return null;
+                }))
+                .thenExecute(() -> {
+                    PhysicsBodyExtensionKt.removePhysicsBody(helper.getLevel(), body);
+                    PhysicsBodyExtensionKt.removePhysicsBody(helper.getLevel(), ghost);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(host.getAllPhysicsBodies().isEmpty()
+                        && PhysicsBodyExtensionKt.getOwner(body) == null
+                        && PhysicsBodyExtensionKt.getOwner(ghost) == null, "永久移除已摘除对象也应清空归属和宿主索引"))
+                .thenWaitUntil(() -> helper.assertTrue(!snapshotContains(world, host, center), "永久移除后快照不再命中"))
+                .thenSucceed();
+    }
+
+    /** 验证两个持有者共享区块时的范围更新与逐个释放。 */
+    @GameTest(template = "empty_platform", batch = "sparkPhysicsLifecycle", timeoutTicks = 2000)
+    public static void terrainHoldIsPerHolder(GameTestHelper helper) {
+        PhysicsChunkManager terrain = SparkLevel.getPhysicsLevel(helper.getLevel()).getTerrainManager();
+        // 独立区块，避免其他 GameTest 的地形调度窗口与本用例的保活范围重叠。
+        BlockPos pos = helper.absolutePos(new BlockPos(2, 1, 2)).offset(128, 0, 128);
+        ChunkPos chunk = new ChunkPos(pos);
+        int section = SectionPos.blockToSectionCoord(pos.getY());
+        BlockPos upper = pos.above(16);
+        var level = helper.getLevel();
+        level.getChunk(chunk.x, chunk.z);
+        var oldLower = level.getBlockState(pos);
+        var oldUpper = level.getBlockState(upper);
+        level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(upper, Blocks.STONE.defaultBlockState());
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        helper.startSequence()
+                // 先让方块更新通知走完，随后从未构建的区块创建地形。
+                .thenIdle(20)
+                .thenExecute(() -> {
+                    terrain.holdVehicleChunkTerrain(first, chunk, section, section);
+                    terrain.holdVehicleChunkTerrain(second, chunk, section + 1, section + 1);
+                })
+                .thenWaitUntil(() -> {
+                    helper.assertTrue(isSectionAttached(terrain, chunk, section), "等待第一段地形就绪");
+                    helper.assertTrue(isSectionAttached(terrain, chunk, section + 1), "等待第二段地形就绪");
+                })
+                .thenExecute(() -> {
+                    terrain.releaseVehicleHeldChunkTerrain(first, chunk);
+                    terrain.releaseVehicleHeldChunkTerrain(first, chunk);
+                })
+                .thenWaitUntil(() -> {
+                    helper.assertTrue(isSectionDetached(terrain, chunk, section), "等待第一段地形摘除");
+                    helper.assertTrue(isSectionAttached(terrain, chunk, section + 1), "释放第一辆车不能停用第二辆车的地形");
+                })
+                .thenExecute(() -> terrain.holdVehicleChunkTerrain(second, chunk, section, section))
+                .thenWaitUntil(() -> {
+                    helper.assertTrue(isSectionAttached(terrain, chunk, section), "等待恢复原范围");
+                    helper.assertTrue(isSectionDetached(terrain, chunk, section + 1), "更新同一持有者不能保留旧范围");
+                })
+                .thenExecute(() -> {
+                    // 普通地形调度和载具保活共享 MC ticket，释放载具不得取消调度。
+                    terrain.scheduleTerrain(chunk, new kotlin.ranges.IntRange(section, section), 2000);
+                    terrain.releaseVehicleHeldChunkTerrain(second, chunk);
+                })
+                .thenIdle(5)
+                .thenExecute(() -> {
+                    helper.assertTrue(isSectionAttached(terrain, chunk, section), "地形调度仍持有，应保留地形");
+                    terrain.cancelAllSchedules(chunk);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(isSectionDetached(terrain, chunk, section), "最后一个来源释放后应停用地形"))
+                .thenExecute(() -> {
+                    level.setBlockAndUpdate(pos, oldLower);
+                    level.setBlockAndUpdate(upper, oldUpper);
+                })
+                .thenSucceed();
+    }
+
+    private static boolean isSectionAttached(PhysicsChunkManager terrain, ChunkPos chunk, int y) {
+        var section = terrain.getSectionByCoords(chunk.x, chunk.z, y);
+        return section != null && section.isActive() && section.getPhysicsBody() != null && section.getPhysicsBody().isInWorld();
+    }
+
+    private static boolean isSectionDetached(PhysicsChunkManager terrain, ChunkPos chunk, int y) {
+        var section = terrain.getSectionByCoords(chunk.x, chunk.z, y);
+        return section == null || (!section.isActive() && (section.getPhysicsBody() == null || !section.getPhysicsBody().isInWorld()));
+    }
+
+    private static void assertOwner(GameTestHelper helper, PhysicsCollisionObject body, PhysicsHost host) {
+        helper.assertTrue(PhysicsBodyExtensionKt.getOwner(body) == host && host.getPhysicsBody(body.name) == body,
+                "摘挂不能改变 owner 与宿主索引");
+    }
+
+    private static boolean snapshotContains(PhysicsWorld world, PhysicsHost host, Vec3d center) {
+        return world.getWorldSnapshot().rayTestDp(new Vec3d(center.x - 2, center.y, center.z),
+                        new Vec3d(center.x + 2, center.y, center.z), new ArrayList<>()).stream()
+                .anyMatch(hit -> PhysicsBodyExtensionKt.getOwner(hit.getCollisionObject()) == host);
+    }
+
+    private static void inPhysics(PhysicsLevel physics, CompletableFuture<Void> completion, Runnable action) {
+        physics.submitImmediateTask(PPhase.ALL, () -> {
+            try {
+                action.run();
+                completion.complete(null);
+            } catch (Throwable error) {
+                completion.completeExceptionally(error);
+            }
+            return null;
+        });
+    }
+
+    private static void assertCompleted(GameTestHelper helper, CompletableFuture<Void> completion) {
+        helper.assertTrue(completion.isDone(), "等待物理任务完成");
+        completion.getNow(null);
+    }
+}

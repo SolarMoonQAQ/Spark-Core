@@ -115,6 +115,34 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
 //        }
     }
 
+    /**
+     * 将已有物理对象挂入本空间，保留 owner 与宿主索引。
+     * 只在所属物理线程直接执行，不排队、不迁移空间，也不处理约束。
+     * 对已挂入本空间的对象重复调用不触发挂入事件。
+     *
+     * @param body 待挂入的物理对象，不得已属于其他物理空间。
+     */
+    fun attachBody(body: PhysicsCollisionObject) {
+        if (contains(body)) return
+        require(!body.isInWorld) { "物理对象已挂入其他空间" }
+        addCollisionObject(body)
+    }
+
+    /**
+     * 将物理对象从本空间摘除，保留 owner 与宿主索引，以便后续重新挂入。
+     * 只在所属物理线程直接执行；调用方须先摘除关联约束。
+     * 已摘除的对象重复调用无副作用。
+     *
+     * @param body 待摘除的物理对象，不得属于其他物理空间。
+     */
+    fun detachBody(body: PhysicsCollisionObject) {
+        if (!contains(body)) {
+            require(!body.isInWorld) { "物理对象已挂入其他空间" }
+            return
+        }
+        removeCollisionObject(body)
+    }
+
     override fun addCollisionObject(pco: PhysicsCollisionObject) {
         super.addCollisionObject(pco)
         if (pco is PhysicsRigidBody)

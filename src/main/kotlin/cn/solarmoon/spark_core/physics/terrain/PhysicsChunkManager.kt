@@ -25,6 +25,7 @@ import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.phys.AABB
 import net.neoforged.neoforge.network.PacketDistributor
 import java.util.Comparator
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -108,20 +109,20 @@ class PhysicsChunkManager(
      * API 强制路径缓存的地形构建请求。
      * scheduleTerrain 不再立即执行 loadAndActivateChunkTerrain，
      * 而是缓存到此处，等待 requestStep() 统一在主线程、物理线程 IDLE 时消费。
-     * Key: ChunkPos, Value: 需要激活的 section Y 范围集合
+     * 构建以区块为单位；激活范围只由当前各来源的持有记录决定。
      */
-    private val pendingBuildRequests = ConcurrentHashMap<ChunkPos, MutableSet<IntRange>>()
+    private val pendingBuildRequests = ConcurrentHashMap.newKeySet<ChunkPos>()
 
     // ===== 动态物体（载具）占用区块保活注册表 =====
 
     /**
      * 动态物体（载具）占用的区块与 section Y 范围。
      * 被占用的区块不卸载（MC ticket 保活）且该 Y 范围保持激活，直到物体释放。
-     * Key: ChunkPos, Value: 该区块需要保持激活的 section Y 范围集合
+     * 每个区块按持有者 UUID 记录当前 section Y 范围；同一持有者更新时替换自己的范围。
      *
      * 仅供主线程调用（载具服务端 preTick 中更新），使用并发容器仅为防御。
      */
-    private val vehicleHeldRanges = ConcurrentHashMap<ChunkPos, MutableSet<IntRange>>()
+    private val vehicleHeldRanges = ConcurrentHashMap<ChunkPos, MutableMap<UUID, IntRange>>()
 
     /**
      * 上次 updateActivation 处理后仍有激活 section 的 chunk 集合（主线程独占，可变）。
@@ -441,7 +442,7 @@ class PhysicsChunkManager(
             // 载具为该 chunk 需要的 Y 范围（若有）
             val vehicleRanges = activationMap[chunkPos]
             // 动态物体占用的保活 Y 范围（若有）
-            val heldRanges = vehicleHeldRanges[chunkPos]
+            val heldRanges = vehicleHeldRanges[chunkPos]?.values
 
             if (vehicleRanges.isNullOrEmpty() && terrainRangesForChunk.isNullOrEmpty() && heldRanges.isNullOrEmpty()) {
                 // 既无载具需要也无 terrain 调度，停用
@@ -629,7 +630,7 @@ class PhysicsChunkManager(
         )
 
         // 3. 不立即构建，缓存构建请求，等待 requestStep() 统一处理（确保物理线程 IDLE）
-        pendingBuildRequests.getOrPut(chunkPos, ::mutableSetOf).add(yRange)
+        pendingBuildRequests.add(chunkPos)
     }
 
     /**
@@ -660,8 +661,7 @@ class PhysicsChunkManager(
         // 载具仍通过 holdVehicleChunkTerrain 持有该区块时，票要留给它。MC 的票是
         // SortedArraySet#addOrGet 语义（同一张票重复 add 只刷新 createdTick，remove 一次即整条摘除），
         // 没有引用计数，所以“还有别方持有就不摘票”只能在调用侧守住。
-        // 这条守卫覆盖的是 terrain 调度与载具保活这一对来源；同一区块上的多个载具之间没有计数
-        // （vehicleHeldRanges 每区块一条，接口不带持有者身份），这是既有模型的粒度。
+        // 只要还有任意载具持有该区块，就保留共享票。
         if (vehicleHeldRanges.containsKey(chunkPos)) return
         // 构建请求到这里才摘：载具仍持有时容器它也要用，而激活已完全由 updateActivation 按并集
         // 决定，terrain 的范围既已清掉就不会把激活窗口撑宽。
@@ -686,20 +686,21 @@ class PhysicsChunkManager(
      * 每 tick 重复调用会通过 addRegionTicket 刷新 MC ticket 的寿命，
      * 因此长期占用无需额外续期逻辑；物体离开时调用 [releaseVehicleHeldChunkTerrain] 释放。
      *
+     * @param holderId 持有者 UUID；重复调用仅更新该持有者自己的范围
      * @param chunkPos 目标区块
      * @param yMinSection 占用 section Y 范围下限（section 坐标）
      * @param yMaxSection 占用 section Y 范围上限（section 坐标）
      *
      * 调用线程：仅主线程（载具服务端 preTick）。
      */
-    fun holdVehicleChunkTerrain(chunkPos: ChunkPos, yMinSection: Int, yMaxSection: Int) {
+    fun holdVehicleChunkTerrain(holderId: UUID, chunkPos: ChunkPos, yMinSection: Int, yMaxSection: Int) {
         val yRange = yMinSection..yMaxSection
         // 记录保活范围（供 updateActivation 合并，保持 section 激活）
-        vehicleHeldRanges.getOrPut(chunkPos, ::mutableSetOf).add(yRange)
+        vehicleHeldRanges.getOrPut(chunkPos, ::mutableMapOf)[holderId] = yRange
         // 仅当物理区块尚未构建时才缓存构建请求，避免已构建区块每 tick 重复走构建/激活路径
         // （已构建区块的 section 激活由 updateActivation 每 tick 合并 vehicleHeldRanges 保证）
         if (!loadedChunks.containsKey(chunkPos)) {
-            pendingBuildRequests.getOrPut(chunkPos, ::mutableSetOf).add(yRange)
+            pendingBuildRequests.add(chunkPos)
         }
         // 添加 MC ticket 强制加载该 chunk（每 tick 调用即刷新 ticket 寿命）
         val serverLevel = physicsLevel.mcLevel as? ServerLevel ?: return
@@ -709,16 +710,16 @@ class PhysicsChunkManager(
     }
 
     /**
-     * 释放动态物体对某区块的占用（移除 MC ticket 与保活范围）。
-     * 之后该区块随 MC 自然卸载机制处理（PhysicsChunk 由 onChunkUnloaded 自动清理）。
-     *
-     * 粒度是**区块**而不是持有者：`vehicleHeldRanges` 每区块一条，本方法不带持有者身份，
-     * 所以同一区块上的两个载具里先离开的那个会把保活范围一起摘掉，另一个要到下一次
-     * `holdVehicleChunkTerrain` 才补回（中间有一次激活目标集为空）。这是既有模型，不是本方法引入。
+     * 仅释放指定持有者对区块的占用。其他载具或 terrain 调度仍持有时保留票和构建请求；
+     * 最后一个来源释放后，区块随 MC 自然卸载机制处理。
      *
      * 调用线程：仅主线程。
+     * @param holderId 要释放的持有者 UUID，未登记时不做任何操作
+     * @param chunkPos 目标区块
      */
-    fun releaseVehicleHeldChunkTerrain(chunkPos: ChunkPos) {
+    fun releaseVehicleHeldChunkTerrain(holderId: UUID, chunkPos: ChunkPos) {
+        val holders = vehicleHeldRanges[chunkPos] ?: return
+        if (holders.remove(holderId) == null || holders.isNotEmpty()) return
         vehicleHeldRanges.remove(chunkPos)
         // 另一侧（terrain 调度）仍持有该区块时，票与构建请求都留给它
         if (terrainRanges.containsKey(chunkPos)) return
@@ -757,12 +758,10 @@ class PhysicsChunkManager(
      */
     fun processPendingBuildRequests() {
         if (pendingBuildRequests.isEmpty()) return
-        val requests = HashMap(pendingBuildRequests)
+        val requests = HashSet(pendingBuildRequests)
         pendingBuildRequests.clear()
-        for ((chunkPos, ranges) in requests) {
-            for (yRange in ranges) {
-                loadAndActivateChunkTerrain(chunkPos, yRange)
-            }
+        for (chunkPos in requests) {
+            loadAndActivateChunkTerrain(chunkPos)
         }
     }
 
@@ -794,13 +793,13 @@ class PhysicsChunkManager(
      * 只建容器、不建刚体：section 的激活由紧随其后的 [updateActivation] 按所有来源的并集统一决定，
      * 避免两条路径各算一个目标集而互相抵消（见方法内的注释）。
      */
-    private fun loadAndActivateChunkTerrain(chunkPos: ChunkPos, yRange: IntRange) {
+    private fun loadAndActivateChunkTerrain(chunkPos: ChunkPos) {
         // 非阻塞：仅当 MC 已加载（ChunkEvent.Load 已触发写入 mcLoadedChunks）时才构建，
         // 未加载则放回请求等待下一 tick 重试（MC ticket 保证最终加载，通常 1~2 tick 内就绪）。
         // 注意不能用 serverLevel.getChunk(x, z)（nonnull=true）同步强制加载，
         // 否则主线程会阻塞在磁盘 I/O / 地形生成上造成卡顿。
         val mcChunk = mcLoadedChunks[chunkPos] ?: run {
-            pendingBuildRequests.getOrPut(chunkPos, ::mutableSetOf).add(yRange)
+            pendingBuildRequests.add(chunkPos)
             return
         }
 
