@@ -63,9 +63,10 @@ class SparkVirtualResourcePack(val type: PackType, val id: String) : PackResourc
         path: String,
         output: PackResources.ResourceOutput
     ) {
+        val prefix = if (path.isEmpty()) "" else path.trimEnd('/') + "/"
         resources[type]!!
             .filter { (id, _) ->
-                id.namespace == namespace && id.path.startsWith(path)
+                id.namespace == namespace && id.path.startsWith(prefix)
             }
             .forEach { (id, data) ->
                 output.accept(id) { ByteArrayInputStream(data) }

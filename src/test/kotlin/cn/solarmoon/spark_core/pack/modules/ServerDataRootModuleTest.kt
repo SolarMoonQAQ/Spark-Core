@@ -117,6 +117,25 @@ class ServerDataRootModuleTest {
     }
 
     @Test
+    fun `listing a worldgen directory excludes sibling directories with the same prefix`() {
+        val roots = listOf(
+            ResourceLocation.parse("mm:worldgen/structure/vehicle.json"),
+            ResourceLocation.parse("mm:worldgen/structure/ruins/vehicle.json"),
+            ResourceLocation.parse("mm:worldgen/structure_set/vehicle.json"),
+        )
+        val pack = SparkPackLoaderApplier.DATA_PACK
+        roots.forEach { pack.put(PackType.SERVER_DATA, it, byteArrayOf()) }
+
+        fun list(path: String): Set<ResourceLocation> = buildSet {
+            pack.listResources(PackType.SERVER_DATA, "mm", path) { id, _ -> add(id) }
+        }
+
+        assertEquals(roots.take(2).toSet(), list("worldgen/structure"))
+        assertEquals(roots.take(2).toSet(), list("worldgen/structure/"))
+        assertEquals(roots.toSet(), list(""))
+    }
+
+    @Test
     fun `clearing server data leaves other pack types untouched`() {
         val serverLocation = ResourceLocation.parse("mm:worldgen/structure_set/test.json")
         val clientLocation = ResourceLocation.parse("mm:textures/test.png")
