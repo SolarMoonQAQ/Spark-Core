@@ -39,10 +39,10 @@ object SparkPackLoader {
     lateinit var modules: Map<String, SparkPackModule>
         private set
 
-    /** 本次上下文中 `onStart` 失败的模块：跳过 `read` 与 `onFinish`。 */
+    /** 本次上下文中 `onStart` 失败的模块：跳过 `read`、`onFinish` 与 `onApply`。 */
     private val failedStart = ConcurrentHashMap<PackLoadContext, MutableSet<String>>()
 
-    /** 本次上下文中模块是否全部成功（`onStart` / `read` / `onFinish`）。 */
+    /** 本次上下文中模块在读取阶段是否成功（`onStart` / `read` / `onFinish`）。 */
     private val moduleSuccess = ConcurrentHashMap<PackLoadContext, ConcurrentHashMap<String, Boolean>>()
 
     fun initialize(isClientSide: Boolean) {
@@ -122,7 +122,7 @@ object SparkPackLoader {
             return
         }
 
-        // 按模块注册顺序调用，避免模块依赖问题
+        // 按注册顺序逐个完成 start/read/finish，确保后续模块读取时能查询前序模块发布的定义。
         modules.values.forEach moduleLoop@ { module ->
             val moduleFrame = PackFrame(module.id, null, "*", context)
             var started = false
@@ -181,6 +181,15 @@ object SparkPackLoader {
                     }
                 }
             }
+
+            SparkPackIssues.withFrame(moduleFrame) {
+                try {
+                    module.onFinish(context.isClientSide, context.fromServer)
+                } catch (e: Exception) {
+                    success = false
+                    SparkPackIssues.report(moduleFrame.issue(PackSeverity.ERROR, messageOf(e), e))
+                }
+            }
             moduleSuccess.getOrPut(context) { ConcurrentHashMap() }[module.id] = success
         }
 
@@ -198,7 +207,7 @@ object SparkPackLoader {
             if (!skipped) {
                 SparkPackIssues.withFrame(frame) {
                     try {
-                        module.onFinish(context.isClientSide, context.fromServer)
+                        module.onApply(context.isClientSide, context.fromServer)
                     } catch (e: Exception) {
                         success = false
                         SparkPackIssues.report(frame.issue(PackSeverity.ERROR, messageOf(e), e))

@@ -38,10 +38,21 @@ interface SparkPackModule {
         namespace: String, pathSegments: List<String>, fileName: String, content: ByteArray, pack: SparkPackage, isClientSide: Boolean, fromServer: Boolean)
 
     /**
-     * 所有该模块内容读取完毕后调用此方法
+     * 该模块的全部内容读取完毕后、开始读取下一个模块前调用。
+     * 用于校验并发布本模块定义，后续模块可通过常规注册表查询这些定义。
+     * Reload 的准备阶段会在工作线程执行此方法；不要在这里调用要求主线程或资源应用阶段的 API。
+     *
      * @param isClientSide 是否为客户端
      * @param fromServer   数据/调用是否来自服务器
      */
     fun onFinish(isClientSide: Boolean, fromServer: Boolean) {}
+
+    /**
+     * 在内容应用阶段调用。用于需要保持原应用时机的副作用，例如更新 Minecraft 资源或客户端运行时。
+     *
+     * @param isClientSide 是否为客户端
+     * @param fromServer   数据/调用是否来自服务器
+     */
+    fun onApply(isClientSide: Boolean, fromServer: Boolean) {}
 
 }

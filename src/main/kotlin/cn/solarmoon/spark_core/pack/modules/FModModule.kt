@@ -65,9 +65,9 @@ object FModModule : SparkPackModule {
         require(banks.putIfAbsent(bankId, content) == null) { "内容包内的 FMOD bank ID 重复：$bankId" }
     }
 
-    /** 应用本轮收集的 bank。FMOD 不可用时保留空索引，让其余内容包模块继续工作。 */
+    /** 在应用阶段装载本轮 bank。FMOD 不可用时保留空索引，让其余内容包模块继续工作。 */
     @Synchronized
-    override fun onFinish(isClientSide: Boolean, fromServer: Boolean) {
+    override fun onApply(isClientSide: Boolean, fromServer: Boolean) {
         if (!isClientSide || fromServer) return
         try {
             releaseStudio()

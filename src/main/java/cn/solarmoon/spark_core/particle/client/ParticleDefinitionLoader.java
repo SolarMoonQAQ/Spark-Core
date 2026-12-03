@@ -33,7 +33,7 @@ public class ParticleDefinitionLoader {
     }
 
     /**
-     * 批量重新加载定义（由内容包模块在 onFinish 时调用）。
+     * 批量重新加载定义（由内容包模块在 onApply 时调用）。
      */
     public void reload(Map<ResourceLocation, ParticleEffectDefinition> newDefinitions) {
         definitions.clear();

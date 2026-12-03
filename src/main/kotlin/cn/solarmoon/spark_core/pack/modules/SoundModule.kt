@@ -92,7 +92,7 @@ class SoundModule : SparkPackModule {
 
             fileName == "sounds.json" -> {
                 val location = ResourceLocation.fromNamespaceAndPath(namespace, fileName)
-                // 先收集所有原始内容，在 onFinish 中跨包合并后统一注入
+                // 先收集所有原始内容，在 onApply 中跨包合并后统一注入
                 // 避免不同内容包使用相同 namespace 时直接覆盖整个文件
                 collectedSoundsJson.getOrPut(location) { ArrayList() }.add(content)
                 soundsJsonCount++
@@ -101,7 +101,7 @@ class SoundModule : SparkPackModule {
     }
 
 
-    override fun onFinish(isClientSide: Boolean, fromServer: Boolean) {
+    override fun onApply(isClientSide: Boolean, fromServer: Boolean) {
         if (FMLEnvironment.dist.isClient) {
             // 合并同 namespace:sounds.json 的多个内容包贡献
             // 合并策略：同名音效事件键后者覆盖前者，不同名键全部保留

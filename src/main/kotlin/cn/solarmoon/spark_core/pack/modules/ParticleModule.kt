@@ -55,7 +55,7 @@ class ParticleModule : SparkPackModule {
         }
     }
 
-    override fun onFinish(isClientSide: Boolean, fromServer: Boolean) {
+    override fun onApply(isClientSide: Boolean, fromServer: Boolean) {
         if (isClientSide) {
             SparkCore.LOGGER.info("已加载 ${definitions.size} 个粒子定义")
             // 注入到 ParticleDefinitionLoader 的注册表

@@ -43,14 +43,14 @@ class LangModule : SparkPackModule {
         val path = "lang/$langCode.json"
         val location = ResourceLocation.fromNamespaceAndPath(namespace, path)
 
-        // 先收集所有原始内容，在 onFinish 中跨包合并后统一注入
+        // 先收集所有原始内容，在 onApply 中跨包合并后统一注入
         // 避免不同内容包使用相同 namespace 时直接覆盖整个文件
         collectedLangContents.getOrPut(location) { ArrayList() }.add(content)
 
         count++
     }
 
-    override fun onFinish(isClientSide: Boolean, fromServer: Boolean) {
+    override fun onApply(isClientSide: Boolean, fromServer: Boolean) {
         if (FMLEnvironment.dist.isClient && !fromServer) {
             // 合并同一语言文件的多个包贡献 → 按命名空间做语言回退 → 序列化
             val langFiles = buildLangFiles(collectedLangContents)
