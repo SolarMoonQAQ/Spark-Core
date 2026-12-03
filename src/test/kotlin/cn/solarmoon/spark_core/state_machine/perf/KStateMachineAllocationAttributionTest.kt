@@ -5,6 +5,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateGraphController
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph
 import cn.solarmoon.spark_core.state_machine.graph.StateNode
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import ru.nsk.kstatemachine.event.Event
 import ru.nsk.kstatemachine.state.IState
@@ -27,6 +28,7 @@ import ru.nsk.kstatemachine.transition.targetState
  * 所有档位都通过**同一个入口** `processEventBlocking` 测量，
  * 因此 `runBlocking` 脚手架 + `EventAndArgument` + `processStep1/2` 等公共部分完全抵消。
  */
+@Tag("performance")
 class KStateMachineAllocationAttributionTest {
 
     private object Evt : Event

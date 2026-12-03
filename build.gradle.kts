@@ -146,7 +146,30 @@ kotlin {
 }
 
 tasks.named<Test>("test") {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags("performance")
+    }
+}
+
+tasks.register<Test>("performanceTest") {
+    val unitTest = tasks.named<Test>("test").get()
+
+    group = "verification"
+    description = "Run experimental KStateMachine performance measurements"
+    dependsOn(tasks.named("prepareNeoForgeTestFiles"))
+    testClassesDirs = unitTest.testClassesDirs
+    classpath = unitTest.classpath
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    workingDir = unitTest.workingDir
+    systemProperties(unitTest.systemProperties)
+    jvmArgs(unitTest.jvmArgs.orEmpty())
+    jvmArgumentProviders.addAll(unitTest.jvmArgumentProviders)
+    environment(unitTest.environment)
+    useJUnitPlatform {
+        includeTags("performance")
+    }
+    testLogging.showStandardStreams = true
+    outputs.upToDateWhen { false }
 }
 
 tasks.register<JavaExec>("fmodSmoke") {

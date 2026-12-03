@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.state_machine.perf
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import ru.nsk.kstatemachine.event.Event
 import ru.nsk.kstatemachine.state.HistoryType
@@ -90,6 +91,7 @@ class KStateMachineAfterCompletePruningGuardTest {
      * 上限取 8000 B/op：比剪枝前低 3.6×，比预期值高 3× 以上，只在上限意义上断言。
      */
     @Test
+    @Tag("performance")
     fun `宽树的单次转移分配量低于剪枝前`() {
         assumeTrue(PerfHarness.allocationMeasurementAvailable, "本 JVM 不支持线程分配量统计")
 

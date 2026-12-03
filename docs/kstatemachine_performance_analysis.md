@@ -25,7 +25,7 @@
   覆写者由类层次自动探测，不依赖子类手工声明）。实测 150 个兄弟状态的一次转移：
   **29008 → 2608 B/op（−91%）**、**7326 → 1164 ns（−84%）**，并且不再随树宽增长
   （50 个兄弟 11408 → 2560 B/op，2 个兄弟 2888 → 2488 B/op）。语义由 `PseudoStateSemanticsTest`（16 项）
-  与新增的 `KStateMachineAfterCompletePruningGuardTest`（4 项）守着。
+  与 `KStateMachineAfterCompletePruningGuardTest` 的三项常规语义判据守着；分配量判据单独在性能车道运行。
 
 ---
 
@@ -41,10 +41,12 @@
 
 分配量通过 `com.sun.management.ThreadMXBean#getThreadAllocatedBytes` 读取，无需 JFR / async-profiler。
 
-运行：
+性能基准与分配测量是实验车道，不属于常规 `test` / `check`；行为语义守卫仍在常规检查中运行。
+
+运行性能实验：
 
 ```bash
-gradlew test --tests "cn.solarmoon.spark_core.state_machine.perf.*"
+gradlew --offline performanceTest --tests "cn.solarmoon.spark_core.state_machine.perf.*"
 ```
 
 **为什么必须同时看 B/op**：服务端卡顿的常见来源不是单次 CPU 时间，而是**分配速率 → young GC 频率 → tick 抖动**。
@@ -603,17 +605,20 @@ private val lifecycleStateMachine by lazy {
 ## 7. 复现
 
 ```bash
-# 全部基准 + 行为守卫
-gradlew test --tests "cn.solarmoon.spark_core.state_machine.perf.*"
+# 全部性能实验（基准 + 分配测量）
+gradlew --offline performanceTest --tests "cn.solarmoon.spark_core.state_machine.perf.*"
 
 # 只跑基准
-gradlew test --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachinePerfTest"
+gradlew --offline performanceTest --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachinePerfTest"
 
 # 分配归因（逐段消融）
-gradlew test --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineAllocationAttributionTest"
+gradlew --offline performanceTest --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineAllocationAttributionTest"
 
-# 只跑优化语义守卫
-gradlew test --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineOptimizationGuardTest"
+# 分配阈值守卫
+gradlew --offline performanceTest --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineAllocationGuardTest"
+
+# 常规行为语义守卫
+gradlew --offline test --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineOptimizationGuardTest" --tests "cn.solarmoon.spark_core.state_machine.perf.KStateMachineAfterCompletePruningGuardTest"
 ```
 
-基准测试**只打印不断言**（不会因机器性能差异导致 CI 红）；守卫测试**断言行为**（必须通过）。
+基准测试**只打印不断言**（不会因机器性能差异导致 CI 红）；分配阈值守卫与行为守卫分别在性能车道和常规车道运行。

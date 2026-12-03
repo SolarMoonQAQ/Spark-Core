@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.state_machine.graph.StateGraphController
 import cn.solarmoon.spark_core.state_machine.graph.StateMachineGraph
 import cn.solarmoon.spark_core.state_machine.graph.StateNode
 import cn.solarmoon.spark_core.state_machine.graph.StateTransition
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import ru.nsk.kstatemachine.state.IState
 import ru.nsk.kstatemachine.state.activeStates
@@ -31,8 +32,9 @@ import kotlin.random.Random
  * 2. 状态数 N 的缩放 —— 判断每帧成本是 O(1) 还是 O(N)。
  * 3. 底层 `processEventBlocking` 的常数成本 —— 定位「桥接层」的固定开销。
  *
- * 运行：`gradlew test --tests "*KStateMachinePerfTest*"`
+ * 运行：`gradlew --offline performanceTest --tests "*KStateMachinePerfTest*"`
  */
+@Tag("performance")
 class KStateMachinePerfTest {
 
     init {

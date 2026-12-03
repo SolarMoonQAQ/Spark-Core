@@ -2,6 +2,7 @@ package cn.solarmoon.spark_core.state_machine.perf
 
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import ru.nsk.kstatemachine.event.Event
 import ru.nsk.kstatemachine.state.IState
@@ -29,6 +30,7 @@ import java.lang.management.ManagementFactory
  * 阈值取 1650 B/op：比原实现低约 10%，比当前实现高约 23%，两端都留了余量。
  * 断言的是**上限**而不是目标值 —— 同一路径上的分配量是确定值，不会像 ns/op 那样抖动。
  */
+@Tag("performance")
 class KStateMachineAllocationGuardTest {
 
     private object Miss : Event
