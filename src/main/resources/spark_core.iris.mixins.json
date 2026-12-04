@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "cn.solarmoon.spark_core.mixin_iris",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ShadowRendererMixin"
+  ]
+}
