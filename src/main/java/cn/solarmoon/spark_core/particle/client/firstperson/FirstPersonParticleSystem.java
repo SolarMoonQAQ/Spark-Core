@@ -47,9 +47,9 @@ public class FirstPersonParticleSystem {
     }
 
     /**
-     * 停止第一人称粒子效果。
+     * 立即销毁第一人称粒子效果，在场粒子一并消失。
      */
-    public void stopEffect(UUID instanceId) {
+    public void destroyEmitter(UUID instanceId) {
         emitters.remove(instanceId);
     }
 

@@ -54,7 +54,7 @@ public interface IParticleAnchor {
      * @param level       维度
      * @param effectId    粒子效果标识符
      * @param locatorName 定位器名称
-     * @return 效果实例 UUID（可用于 {@link #stopEffect}），服务端返回 null
+     * @return 效果实例 UUID（可用于 {@link #stopEmitting}），服务端返回 null
      */
     @Nullable
     default UUID playEffect(@NotNull Level level, @NotNull ResourceLocation effectId,
@@ -67,9 +67,9 @@ public interface IParticleAnchor {
     }
 
     /**
-     * 停止由本锚点创建的指定粒子效果。
+     * 停止由本锚点创建的指定粒子效果的发射，在场粒子按各自寿命走完。
      */
-    default void stopEffect(@NotNull Level level, @NotNull UUID instanceId) {
-        ParticleEffects.stop(level, instanceId);
+    default void stopEmitting(@NotNull Level level, @NotNull UUID instanceId) {
+        ParticleEffects.stopEmitting(level, instanceId);
     }
 }

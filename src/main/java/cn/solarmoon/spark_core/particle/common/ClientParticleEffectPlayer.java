@@ -89,8 +89,13 @@ public class ClientParticleEffectPlayer implements IParticleEffectPlayer {
     }
 
     @Override
-    public void stopEffect(Level level, UUID effectInstanceId) {
-        ParticleEmitterManager.getInstance().remove(effectInstanceId);
+    public void stopEmitting(Level level, UUID effectInstanceId) {
+        ParticleEmitterManager.getInstance().stopEmitting(effectInstanceId);
+    }
+
+    @Override
+    public void destroyEmitter(Level level, UUID effectInstanceId) {
+        ParticleEmitterManager.getInstance().destroyEmitter(effectInstanceId);
     }
 
     @Override

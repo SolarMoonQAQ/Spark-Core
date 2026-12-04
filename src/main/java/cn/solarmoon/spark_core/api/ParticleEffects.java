@@ -20,7 +20,8 @@ import java.util.function.Supplier;
  * 静态字段 INSTANCE 通过 {@code FMLEnvironment.dist.isClient()} 判断环境，
  * 客户端使用 {@code ClientParticleEffectPlayer}，服务端使用 {@code ServerParticleEffectPlayer}（stub）。
  * <p>
- * 返回的 UUID 可用于后续 {@link #stop} 停止。
+ * 返回的 UUID 可用于后续 {@link #stopEmitting}（只断新粒子）或 {@link #destroyEmitter}
+ * （连在场粒子一起清掉）。
  * <p>
  * 注意：使用 Supplier + 方法引用而非直接 new，因为方法引用基于 invokedynamic，
  * 只有在分支实际执行时才会解析类引用，避免服务端加载客户端类的类加载问题。
@@ -65,7 +66,7 @@ public class ParticleEffects {
      * @param effectId    粒子效果标识符
      * @param anchor      定位器锚点
      * @param locatorName 定位器名称
-     * @return 效果实例 UUID，可用于 {@link #stop}
+     * @return 效果实例 UUID，可用于 {@link #stopEmitting} / {@link #destroyEmitter}
      */
     public static UUID burstPersistent(Level level, ResourceLocation effectId,
                                         IParticleAnchor anchor, String locatorName) {
@@ -73,10 +74,20 @@ public class ParticleEffects {
     }
 
     /**
-     * 停止指定粒子效果，双端可用。
+     * 停止出生新粒子，双端可用。
+     * 服务的对象是发射器的发射行为：在场粒子按各自寿命走完，实例在排空后自行回收，
+     * 因此已铺在空中的烟会留在原地散开，而不是瞬间消失。
      */
-    public static void stop(Level level, UUID effectInstanceId) {
-        INSTANCE.stopEffect(level, effectInstanceId);
+    public static void stopEmitting(Level level, UUID effectInstanceId) {
+        INSTANCE.stopEmitting(level, effectInstanceId);
+    }
+
+    /**
+     * 立即销毁发射器实例，双端可用。
+     * 服务的对象是实例本身：在场粒子随之一起消失，不留残余。
+     */
+    public static void destroyEmitter(Level level, UUID effectInstanceId) {
+        INSTANCE.destroyEmitter(level, effectInstanceId);
     }
 
     /**

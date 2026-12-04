@@ -35,6 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * → ④ 发射新粒子 (形状 + 组件初始化) → ⑤ 对每个粒子: Molang → 组件 tick → 时间线事件
  * → ⑥ CollisionResolver.move()（唯一的位移积分 + 方块扫掠点）
  * → ⑦ compact() → ⑧ swap()
+ * <p>
+ * 收尾有两条路：寿命到期（{@code active_time} / {@code expiration_expression}，
+ * 实例与在场粒子一起消失），或 {@link #stopEmitting()} 软停（只断新粒子的出生，
+ * 在场粒子走完各自的寿命后实例再自行回收）。
  */
 public class ParticleEmitterInstance {
 
@@ -52,7 +56,8 @@ public class ParticleEmitterInstance {
     // 发射器状态
     private float emitterAge = 0;
     private float emitterLifetime = 0;
-    private boolean active = true;
+    /** 是否继续出生新粒子；由 {@link #stopEmitting()} 置 false，与回收标志 {@link #expired} 相互独立 */
+    private boolean emitting = true;
     private boolean expired = false;
     /** 当前帧位姿变换矩阵 */
     private Matrix4f transform = new Matrix4f();
@@ -336,11 +341,17 @@ public class ParticleEmitterInstance {
      * 计算本 tick 应发射的粒子数。
      * <p>
      * 各速率组件的策略:
+     * - 已软停（{@link #stopEmitting()}）: 恒为 0，且不推进 {@code spawnAccumulator}
      * - EmitterRateInstant: 仅首次 tick 发射 numParticles 个
      * - EmitterRateSteady: 基于 spawnRate 累加累积，每次取整
      * - EmitterRateManual: 不自发发射（由外部 trigger 控制）
      */
     private int getSpawnCount(float tickDt) {
+        // 软停后不再出生新粒子（在场粒子继续老化）
+        if (!emitting) {
+            return 0;
+        }
+
         // EmitterLifetimeLooping 睡眠阶段不发射粒子
         if (hasLooping && !isInActivePhase()) {
             return 0;
@@ -475,10 +486,26 @@ public class ParticleEmitterInstance {
     /**
      * 检查发射器是否应标记为过期。
      * <p>
-     * EmitterLifetimeLooping 永不过期，但会在 sleep→active 切换时重置周期状态
-     * （instantFired），使下一轮循环可以重新发射粒子。
+     * 已软停的实例先看粒子是否排空；未停的实例按 {@code active_time} /
+     * {@code expiration_expression} 判定。EmitterLifetimeLooping 永不过期，但会在
+     * sleep→active 切换时重置周期状态（instantFired），使下一轮循环可以重新发射粒子。
      */
     private void checkEmitterLifetime() {
+        // 已软停：在场粒子全部消失（或本就一颗没生过）即回收整个实例。
+        // 这条判断必须先于 Looping 的"永不过期"——循环定义被停时同样要能收尾。
+        if (!emitting) {
+            if (doubleBuffer.getActiveCount() == 0) {
+                expired = true;
+                return;
+            }
+            // 仍在排空：active_time 若存在仍按硬上限执行，防止超长寿命的定义让实例永不回收
+            var capExpr = definition.getEmitterPreset().getActiveTimeExpr();
+            if (capExpr != null && emitterAge >= (float) molang.evaluate(capExpr)) {
+                expired = true;
+            }
+            return;
+        }
+
         // 检查相位切换并做周期重置
         if (hasLooping) {
             boolean currentlySleeping = !isInActivePhase();
@@ -551,10 +578,27 @@ public class ParticleEmitterInstance {
     public UUID getInstanceId() { return instanceId; }
     public ParticleEffectDefinition getDefinition() { return definition; }
     public ParticleDoubleBuffer getDoubleBuffer() { return doubleBuffer; }
-    public boolean isActive() { return active && !expired; }
+    /** 实例是否仍参与渲染与 tick；软停中的实例仍为 true，直到粒子排空才翻成 false。 */
+    public boolean isActive() { return !expired; }
     public boolean isExpired() { return expired; }
-    public void setExpired(boolean expired) { this.expired = expired; }
+    /** 是否仍在出生新粒子。 */
+    public boolean isEmitting() { return emitting; }
     public float getEmitterAge() { return emitterAge; }
+
+    /**
+     * 停止出生新粒子（软停）。
+     * <p>
+     * 已在场的粒子照常老化、运动并各自到期，实例在粒子排空后由
+     * {@link #checkEmitterLifetime()} 回收；{@code active_time} 存在时仍是硬上限。
+     * <p>
+     * 同时与锚点解绑：锚点在效果停止后通常随即消失或已离开原位，继续轮询既拿不到新位姿，
+     * 也会让停在半空的烟带跟着走。解绑后位姿停在最后一次轮询到的值，粒子留在原地散开。
+     */
+    public void stopEmitting() {
+        this.emitting = false;
+        this.anchor = null;
+        this.anchorLocatorName = null;
+    }
 
     /**
      * 实例级碰撞开关（§4.7）。为 false 时位移推进阶段只做无碰撞积分、不进入扫掠与碰撞事件。

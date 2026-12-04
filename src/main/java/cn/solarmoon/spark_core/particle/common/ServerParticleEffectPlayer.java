@@ -38,8 +38,13 @@ public class ServerParticleEffectPlayer implements IParticleEffectPlayer {
     }
 
     @Override
-    public void stopEffect(Level level, UUID effectInstanceId) {
-        // TODO: 发送 ParticleEffectStopPacket
+    public void stopEmitting(Level level, UUID effectInstanceId) {
+        // TODO: 发送 ParticleEffectStopEmittingPacket
+    }
+
+    @Override
+    public void destroyEmitter(Level level, UUID effectInstanceId) {
+        // TODO: 发送 ParticleEffectDestroyPacket
     }
 
     @Override

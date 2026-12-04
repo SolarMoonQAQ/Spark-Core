@@ -18,6 +18,10 @@ import java.util.stream.Collectors;
  * 线程安全:
  * - add() 使用 ConcurrentLinkedQueue 暂存新发射器
  * - tick() 在主线程消费入队
+ * <p>
+ * 收尾的两个入口语义不同：{@link #stopEmitting(UUID)} 只断新粒子的出生，
+ * 实例留在表中把在场粒子放完；{@link #destroyEmitter(UUID)} 直接把实例摘出表，
+ * 在场粒子随之消失。
  */
 public class ParticleEmitterManager {
 
@@ -26,6 +30,7 @@ public class ParticleEmitterManager {
     private final Map<UUID, ParticleEmitterInstance> emitters = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<ParticleEmitterInstance> pendingAdd = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<UUID> pendingRemove = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<UUID> pendingStopEmitting = new ConcurrentLinkedQueue<>();
 
     private ParticleEmitterManager() {}
 
@@ -36,7 +41,7 @@ public class ParticleEmitterManager {
     /**
      * 添加发射器（线程安全）。
      *
-     * @return 发射器实例 UUID，可用于后续 {@link #remove}
+     * @return 发射器实例 UUID，可用于后续 {@link #stopEmitting} / {@link #destroyEmitter}
      */
     public UUID add(ParticleEmitterInstance emitter) {
         pendingAdd.offer(emitter);
@@ -44,9 +49,17 @@ public class ParticleEmitterManager {
     }
 
     /**
-     * 移除发射器（线程安全）。
+     * 让发射器停止出生新粒子（线程安全，下一 tick 生效）。
+     * 在场粒子继续老化，实例在排空后自行回收。
      */
-    public void remove(UUID instanceId) {
+    public void stopEmitting(UUID instanceId) {
+        pendingStopEmitting.offer(instanceId);
+    }
+
+    /**
+     * 立即销毁发射器（线程安全，下一 tick 生效），在场粒子一并消失。
+     */
+    public void destroyEmitter(UUID instanceId) {
         pendingRemove.offer(instanceId);
     }
 
@@ -99,6 +112,15 @@ public class ParticleEmitterManager {
             emitters.remove(removeId);
         }
 
+        // 消费待停喷（排在添加之后：同一 tick 里起后又立刻停的实例也能被找到）
+        UUID stopId;
+        while ((stopId = pendingStopEmitting.poll()) != null) {
+            ParticleEmitterInstance emitter = emitters.get(stopId);
+            if (emitter != null) {
+                emitter.stopEmitting();
+            }
+        }
+
         // tick 所有发射器
         for (ParticleEmitterInstance emitter : emitters.values()) {
             if (!emitter.isExpired()) {
@@ -124,5 +146,6 @@ public class ParticleEmitterManager {
         emitters.clear();
         pendingAdd.clear();
         pendingRemove.clear();
+        pendingStopEmitting.clear();
     }
 }

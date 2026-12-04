@@ -12,7 +12,8 @@ import java.util.UUID;
  * 参考 ISpreadingSoundPlayer 的工厂模式。
  * 方法在 common 包中双端可用，当前仅客户端实际实现。
  * <p>
- * 所有 playEffect 方法返回效果实例的 UUID，可用于后续 {@link #stopEffect} 停止。
+ * 所有 playEffect 方法返回效果实例的 UUID，可用于后续 {@link #stopEmitting} 或
+ * {@link #destroyEmitter}。
  */
 public interface IParticleEffectPlayer {
 
@@ -54,12 +55,22 @@ public interface IParticleEffectPlayer {
                     IParticleAnchor anchor, String locatorName);
 
     /**
-     * 停止指定粒子的播放（双端可用）。
+     * 停止出生新粒子（双端可用），在场粒子按各自寿命走完。
+     * 服务的对象是发射器的"发射行为"，不动实例本身。
      *
      * @param level            维度
      * @param effectInstanceId 效果实例 UUID
      */
-    void stopEffect(Level level, UUID effectInstanceId);
+    void stopEmitting(Level level, UUID effectInstanceId);
+
+    /**
+     * 立即销毁发射器实例（双端可用），在场粒子一并消失。
+     * 服务的对象是发射器实例本身，用于要立刻清场的场合。
+     *
+     * @param level            维度
+     * @param effectInstanceId 效果实例 UUID
+     */
+    void destroyEmitter(Level level, UUID effectInstanceId);
 
     /**
      * 动态修改指定发射器实例的运行时贴图。
