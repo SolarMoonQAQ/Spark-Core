@@ -22,7 +22,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 /**
  * Spark-Core 物理感知流体的自动化 GameTest（{@code gradlew runGameTestServer}）。
  *
- * <p>覆盖 {@code docs/section_fluid_index_plan.md} §9「正确性」里可以在无头服务端上稳定观测的条目，
+ * <p>覆盖 {@code docs/plan/已实现/section_fluid_index_plan.md} §9「正确性」里可以在无头服务端上稳定观测的条目，
  * 并额外钉住两条实现决策：
  * <ul>
  *   <li><b>D3 / P0-1 独立发布通道</b>：纯流体 section 在「未激活」状态下也必须已发布流体索引；</li>

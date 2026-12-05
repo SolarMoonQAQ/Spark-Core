@@ -33,7 +33,7 @@ import ru.nsk.kstatemachine.statemachine.undoBlocking
  * ## 为什么需要这个文件
  *
  * 这两个类是**全代码库中唯一覆写 `recursiveAfterTransitionComplete` 的地方**
- * （见 [`docs/kstatemachine_after_complete_audit.md`](../../../../../../../docs/kstatemachine_after_complete_audit.md)）。
+ * （见 [`docs/plan/已实现/kstatemachine_after_complete_audit.md`](../../../../../../../docs/plan/已实现/kstatemachine_after_complete_audit.md)）。
  * 该回调目前没有测试覆盖，而针对它的性能优化（剪枝整树遍历）**必须**先有语义安全网。
  *
  * | 被测类 | 覆写内容 | 影响面 |

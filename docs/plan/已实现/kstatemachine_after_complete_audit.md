@@ -1,7 +1,9 @@
 # `recursiveAfterTransitionComplete` 子类审计
 
+> **状态**: 已实现（审计支撑的保守方案已落地：`BaseStateImpl.needsAfterTransitionComplete` 沿类层次自动探测并缓存，`setParent` 沿祖先链失效）
+>
 > **审计目的**：确认能否安全剪枝「转移完成后遍历整棵状态树」这一行为
-> （详见 [`kstatemachine_performance_analysis.md`](kstatemachine_performance_analysis.md) 第 4.1 节的优化方案）。
+> （详见 [`kstatemachine_performance_analysis.md`](../进行中/kstatemachine_performance_analysis.md) 第 4.1 节的优化方案）。
 >
 > **审计结论**：✅ **本生态内可以安全剪枝，无依赖**。
 > 全生态只有 **2 个**覆写点，且都位于**必然没有子状态**的伪状态类中。

@@ -289,7 +289,7 @@ class PhysicsChunkSection(
 
         // 流体-only 快路径：无固体 ⇒ 不需要 4096 格 getCollisionShape + 全量 BlockMerger + 快照克隆。
         // 流水每 tick 都会走 onBlockStateChange → startAsyncUpdate，而固体部分一个格子都没变，
-        // 走完整重建流程纯属浪费（见 docs/地形方块变更热路径优化建议.md §2.3）。
+        // 走完整重建流程纯属浪费（见 docs/plan/进行中/地形方块变更热路径优化建议.md §2.3）。
         if (!snapshot.hasSolid) {
             if (physicsBody != null) {
                 physicsLevel.submitImmediateTask { destroyPhysicsBody() }

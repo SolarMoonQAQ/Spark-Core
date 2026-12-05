@@ -1,5 +1,7 @@
 # 物理线程跑图性能优化计划
 
+> **状态**: 已实现（`startAsyncBuild` / `startAsyncUpdate` 已把 `createPhysicsBody()`、`replaceCollisionSnapshot()` 移到 `terrainBuilderScope` 构建线程，相关字段加 `@Volatile`，物理线程只保留 `addCollisionObject()`）
+
 ## 问题
 
 跑图时新生成区块的地形刚体建立过程给物理线程带来显著压力，低配 CPU（i5 2.4GHz）出现严重卡顿降速。

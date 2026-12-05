@@ -7,7 +7,7 @@ package cn.solarmoon.spark_core.molang.runtime;
  * 不在同一个运行期包中，因此本类及其入口方法必须是 {@code public}。
  * <p>
  * 存在的意义是让编译路径与解释路径共用同一份实现，避免两条路径的运算口径漂移
- * （见 {@code docs/molang_compiled_path_defects_plan.md} §1）。
+ * （见 {@code docs/plan/已实现/molang_compiled_path_defects_plan.md} §1）。
  */
 public final class MolangArithmetic {
 

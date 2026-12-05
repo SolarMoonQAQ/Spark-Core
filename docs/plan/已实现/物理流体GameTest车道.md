@@ -113,7 +113,7 @@ processPendingBuildRequests → loadAndActivateChunkTerrain → PhysicsChunk.loa
 
 判读：
 
-- 全绿：日志出现 All 9 required tests passed :)，gradlew 退出码 0。
+- 全绿：日志出现 All 10 required tests passed :)，gradlew 退出码 0。
 - 有失败：日志出现 N required tests failed，GameTest 任务 FAILED，退出码 = 失败条数。
 
 已落地的验证证据（同一份代码，三次不同随机原点）：

@@ -2,7 +2,7 @@
 
 > **状态**: P0–P2 已实现（客户端验证与基准未做，见 §11 实施进度；§1、§2 记录的是计划创建时的缺口） · **创建**: 2026-09-30 · **修订**: 2026-10-02\
 > **目标版本**: Spark-Core 1.x\
-> **上游文档**: [particle_soa_plan.md](./particle_soa_plan.md)（本文档补全其 Phase 4「粒子碰撞（方块碰撞）」条目；对应阻塞项 **B12** 已同步补入上游文档，见附录 C「上游文档同步」）\
+> **上游文档**: [particle_soa_plan.md](../进行中/particle_soa_plan.md)（本文档补全其 Phase 4「粒子碰撞（方块碰撞）」条目；对应阻塞项 **B12** 已同步补入上游文档，见附录 C「上游文档同步」）\
 > **核对基线**: Spark-Core `13c40cd`（2026-09-30）· SimpleBedrockModel `1.21.1-dev@c314b1e`（`2.4.12-neoforge-mc1.21.1-3-gc314b1e`，LGPL-3.0）· NeoForge `21.1.219` 反编译源（`build/moddev/artifacts/neoforge-21.1.219-minecraft-sources.jar`）\
 > **参考源**: 语义基线为 Bedrock `particle_effect` v1.10.0 规范（下文以 Microsoft Learn 组件文档为准：`minecraft:emitter_local_space`、`minecraft:particle_motion_collision`、`minecraft:particle_motion_parametric`，最后更新 2023-09-20）+ 原版 `Particle.move` / `Entity.collideBoundingBox`；SimpleBedrockModel（下称 SBM）只作**行为对照**。第 3 节引用 SBM 行号仅为对照说明，**不得带入实现代码与注释**（许可边界见 §8）。SBM 源码当前不在本工作区，其行号与公式无法就地复核（见 §8）\
 > **范围排除**: 非世界空间的粒子**不参与碰撞**——局部空间粒子（`emitter_local_space.position=true`）与脚本粒子（`particle_motion_parametric`）见 §4.6；第一人称粒子（`FirstPersonParticleSystem`）见 §4.7。判据见 §4.1

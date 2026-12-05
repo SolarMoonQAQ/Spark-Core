@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A1：编译路径与解释路径共用的除法实现，除零口径按 Molang 规范（恒为 0）。
  * <p>
- * 见 {@code docs/molang_compiled_path_defects_plan.md} §1 与 §6 的 A1 组。
+ * 见 {@code docs/plan/已实现/molang_compiled_path_defects_plan.md} §1 与 §6 的 A1 组。
  */
 class MolangArithmeticTest {
 

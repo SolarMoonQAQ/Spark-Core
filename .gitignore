@@ -23,6 +23,7 @@ run-client
 run-server
 build
 plan
+!docs/plan/
 .gradle
 .idea
 .vscode/

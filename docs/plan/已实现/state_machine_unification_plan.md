@@ -1,6 +1,6 @@
 # Spark-Core 状态机统一改造计划
 
-> **状态**: 草案 · **创建**: 2026-07-01\
+> **状态**: 已实现（Phase 1–6 全部落地；`StateGraphController`、`AnimStateMachine` 与 `OAnimStateMachine.toStateMachineGraph` 走新路径，`AnimController` 只对根调 `progress(dt)`） · **创建**: 2026-07-01 · **修订**: 2026-12-06（归档核验）\
 > **关联**: ARMS-Core 角色控制器设计 · Machine-Max 动画系统
 
 ***

@@ -1,5 +1,7 @@
 # KStateMachine 性能分析与优化报告
 
+> **状态**: 进行中（§3.1 单遍扫描与 §4.1/§5.2 整树遍历剪枝已落地；§3.2–3.4 实测收益为 0 已回退，§5.1/§6 的 `AnimInstance.state` 缓存未做）
+
 > 结论先行：**每帧固定成本几乎与状态总数无关**（这是好消息，推翻了「状态多了就慢」的直觉），
 > 真正的成本集中在三处 —— **桥接层固定开销**、**转移时的全树失效**、**深嵌套的乘法放大**。
 > 已针对前两项落地优化，逐帧分配量下降 **21~26%**，转移相关路径下降 **16~24%**，全部行为测试通过。
@@ -380,7 +382,7 @@ override suspend fun recursiveAfterTransitionComplete(transitionParams: Transiti
    生态外的第三方子类可以覆写 `recursiveAfterTransitionComplete`，无法排除。
    → **必须采用「默认 `true`、显式关闭」的保守版本**，任何第三方子类自动维持现有行为，零破坏。
    > 完整子类审计（含 ARMS-Core）见
-   > [`kstatemachine_after_complete_audit.md`](kstatemachine_after_complete_audit.md)。
+   > [`kstatemachine_after_complete_audit.md`](../已实现/kstatemachine_after_complete_audit.md)。
 2. **审计结论**：本生态（Spark-Core + ARMS-Core）内真实覆写只有 **2 处**，
    均在 vendored 库内部（`UndoState`、`DefaultHistoryState`），且都是**伪状态**
    （`BasePseudoState.addState` 直接抛异常 → 必然无子状态 → 剪枝不影响其钩子执行）。
@@ -421,7 +423,7 @@ val state get() = AnimState.valueOf(lifecycleStateMachine.activeStates().firstOr
 **✅ 子类审计已完成**：全生态只有 2 个覆写点（`UndoState`、`DefaultHistoryState`），
 均为伪状态、必然无子状态；Spark-Core 0 个子类；ARMS-Core 纯 Java、0 个子类。
 但 `InternalState` 是 public，生态外子类无法排除 → **必须用默认 `true` 的保守方案**。
-详见 [`kstatemachine_after_complete_audit.md`](kstatemachine_after_complete_audit.md)。
+详见 [`kstatemachine_after_complete_audit.md`](../已实现/kstatemachine_after_complete_audit.md)。
 
 > ⚠️ 三个被测量或审计否定的早期想法：
 > 1. 「把 `recursiveAfterTransitionComplete` 与 `activeStates()` 合并成一趟」—— `activeStates()`

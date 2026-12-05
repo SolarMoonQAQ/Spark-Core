@@ -328,7 +328,7 @@ class KStateMachineAllocationAttributionTest {
         // 7. 真实目标：recursiveAfterTransitionComplete（跨模块 interface 虚调用）
         //    注意：该遍历自 2026-10-10 起按子树剪枝，本用例的树没有覆写者 → 直接调用是空操作，
         //    这里量到的是剪枝后的早退成本；剪枝前的 176 B / 子状态见
-        //    docs/kstatemachine_performance_analysis.md
+        //    docs/plan/进行中/kstatemachine_performance_analysis.md
         run {
             val transition = ru.nsk.kstatemachine.transition.DefaultTransition(
                 "probe", ru.nsk.kstatemachine.event.EventMatcher.isInstanceOf<Evt>(),
@@ -430,7 +430,7 @@ class KStateMachineAllocationAttributionTest {
      * （真实分配点的二分见归因 G。）
      *
      * 2026-10-10 该遍历已按子树剪枝：本用例的树没有覆写者，所以现在量到的是早退（≈0 B），
-     * 不再是 176 B / 子状态。剪枝前后的完整对照见 docs/kstatemachine_performance_analysis.md。
+     * 不再是 176 B / 子状态。剪枝前后的完整对照见 docs/plan/进行中/kstatemachine_performance_analysis.md。
      */
     @Test
     fun `转移后递归钩子单独测量`() {

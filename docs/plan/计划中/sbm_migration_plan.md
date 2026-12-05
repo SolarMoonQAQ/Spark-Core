@@ -1,6 +1,6 @@
 # Spark-Core 模型动画系统 → SimpleBedrockModel 迁移计划 (v2)
 
-> **状态**: 草案 · **创建**: 2026-06-04 · **修订**: 2026-06-04（根据审阅意见全面修正）  
+> **状态**: 计划中（草案，未实施：`build.gradle.kts` 无 SBM 依赖，模型层仍为自研 `animation/model/`；文中 `SimpleBedrockModel` 仅指 MoLang 的 MIT 归属来源） · **创建**: 2026-06-04 · **修订**: 2026-06-04（根据审阅意见全面修正）  
 > **目标版本**: Spark-Core 1.x
 
 ---

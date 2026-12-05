@@ -1,6 +1,6 @@
 # Spark-Core 状态变量容器 & 多模型动画状态机
 
-> **状态**: 草案 · **创建**: 2026-07-01 · **修订**: 2026-07-02 (审阅修正)\
+> **状态**: 已实现（`StateVariableContainer` 已挂 `StateGraphController.variables`；`MultiAnimStateMachine`、`PlayAnimAction` 分路与 `MoLangCondition` 分支齐备） · **创建**: 2026-07-01 · **修订**: 2026-07-02（审阅修正）/ 2026-12-06（归档核验）\
 > **关联**: ARMS-Core 分层控制器设计 · state_machine_unification_plan.md
 
 ***

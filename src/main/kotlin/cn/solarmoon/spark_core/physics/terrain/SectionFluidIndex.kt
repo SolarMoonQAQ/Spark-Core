@@ -40,7 +40,7 @@ private fun Byte.u(): Int = toInt() and 0xFF
  *   否则 `surfaceY` 会返回错误的液面。
  * - 列索引公式 `lx + (lz shl 4)`，与 `SectionSnapshot.getRelativePosFromIndex` 的 x/z 平面一致。
  *
- * @see [docs/section_fluid_index_plan.md]
+ * @see [docs/plan/已实现/section_fluid_index_plan.md]
  */
 class SectionFluidIndex internal constructor(
     /** L1：16 个 y 层的流体存在位掩码，bit i = 局部 y=i 层是否有流体 */

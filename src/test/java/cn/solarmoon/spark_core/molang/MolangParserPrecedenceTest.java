@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * 于是两条求值路径都取不到那个函数、静默返回 0：编译路径走
  * {@code MolangCompilingVisitor#visitCall} 的兜底分支，解释路径走
  * {@code ExpressionInterpreter#visitCall} 的 {@code Value.nil()} 分支。
- * 缺陷现象与影响面见 {@code docs/molang_compiled_path_defects_plan.md} §4。
+ * 缺陷现象与影响面见 {@code docs/plan/已实现/molang_compiled_path_defects_plan.md} §4。
  * <p>
  * 编译路径经 {@link MolangContextRegistry} 走生产同一条路；解释路径用
  * {@link MochaEngine#eval(String)}。

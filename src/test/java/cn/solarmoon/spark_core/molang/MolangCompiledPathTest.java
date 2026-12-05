@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>A2（D1）：含 {@code query.*} 的除法走编译路径，除零结果与解释路径一致（0，不是 NaN）。</li>
  *   <li>A3（D2）：多级左值赋值不再产出空方法体；未实现的算子/形状在编译期响亮失败。</li>
  * </ul>
- * 见 {@code docs/molang_compiled_path_defects_plan.md} §1、§2 与 §6。
+ * 见 {@code docs/plan/已实现/molang_compiled_path_defects_plan.md} §1、§2 与 §6。
  */
 public class MolangCompiledPathTest {
 

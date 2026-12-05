@@ -1,6 +1,6 @@
 # 物理单线程模式开关——设计与实施计划
 
-> **状态**: 设计评审中 · **创建**: 2026-07-09 · **修订**: 2026-07-09\
+> **状态**: 已实现（`SparkCoreConfig.SINGLE_THREAD_PHYSICS` 已注册，`PhysicsLevel` 具备单线程构造参数与 `stepPhysics()` 同步分支，两端 `PhysicsLevelApplier` 均读取配置） · **创建**: 2026-07-09 · **修订**: 2026-12-06（归档核验）\
 > **目标版本**: Spark-Core 1.x · **涉及仓库**: Spark-Core（配置系统 + PhysicsLevel 改造）
 
 ***

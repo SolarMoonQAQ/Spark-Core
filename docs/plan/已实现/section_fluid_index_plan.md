@@ -1,16 +1,16 @@
 # Section 流体索引 —— 设计与实施计划（Spark-Core 侧）
 
-> **状态**: v2 已按评审修订；**Phase 1~3 + S0 已实现**（`./gradlew classes` 通过，未跑运行时验证）
+> **状态**: v2 已按评审修订；**Phase 1~3 + S0 已实现**，运行时验证已由 GameTest 车道补齐（10 条用例，见 [`物理流体GameTest车道.md`](./物理流体GameTest车道.md)）；Phase 4 的基准测量与可选位打包未做
 > **创建**: 2026-10-14 · **修订**: 2026-10-14
 > **目标版本**: Spark-Core 1.x / Machine-Max 1.0.3-beta.7
 > **涉及仓库**: Spark-Core（索引存储与维护）、Machine-Max（浮力消费）
-> **审阅意见**: [`section_fluid_index_plan_review.md`](./section_fluid_index_plan_review.md)
+> **审阅意见**: `section_fluid_index_plan_review.md`（未随仓库保存，v2 的逐条处理见 §0）
 
 **相关文档**
 
 - [`chunk_height_index_plan.md`](./chunk_height_index_plan.md) —— 本计划的直接前身，高程索引的
   「不可变实例 + 整体替换引用」约定、`DataMap` 机制、`AddReloadListenerEvent` 失效缓存均沿用于此。
-- [`地形方块变更热路径优化建议.md`](./地形方块变更热路径优化建议.md) —— §2 给出了
+- [`地形方块变更热路径优化建议.md`](../进行中/地形方块变更热路径优化建议.md) —— §2 给出了
   `setBlock → markAndNotifyBlock → onBlockStateChange → startAsyncUpdate` 的完整调用链与量级，
   本计划 §10.3 / §6.9 直接引用其结论，不重复论证。
 
@@ -39,7 +39,7 @@
 
 ## 0. v1 → v2 修订摘要
 
-针对 [`section_fluid_index_plan_review.md`](./section_fluid_index_plan_review.md) 的三条 P0 与六条 P1，
+针对 `section_fluid_index_plan_review.md`（未随仓库保存）的三条 P0 与六条 P1，
 以及「用 `hasFluid` 而非 `isSolid` 判据、空气 voxel 双通道跳过」的补充意见，v2 做如下改动：
 
 | 编号 | 审阅条目 | v2 处理 |

@@ -3,7 +3,7 @@
 这里放着评估 Dp/DpMt 投放用的独立探针与基准。它们**不是**模组的一部分，不会被编译进 mod jar，
 也不会被 Gradle 的常规任务碰到；只有需要复现文档里的实测数据时才手动编译运行。
 
-配套文档：`docs/libbulletjme-double-precision-evaluation.md`（§3.3 的精度对比、§4.1 的吞吐、
+配套文档：`docs/plan/已实现/libbulletjme-double-precision-evaluation.md`（§3.3 的精度对比、§4.1 的吞吐、
 §10 的复现实验）。
 
 ## 前置条件

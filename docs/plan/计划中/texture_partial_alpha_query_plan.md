@@ -1,6 +1,6 @@
 # Spark-Core 贴图 UV 半透明查询实施计划
 
-> 状态：待实现。本文是交接给编码 agent 的实现契约，不表示相关 API 已存在。
+> 状态：待实现（计划中）。本文是交接给编码 agent 的实现契约，不表示相关 API 已存在；归档核验确认 `client/texture/` 与 `PartialAlphaResult` 等符号均不存在。
 >
 > 日期：2026-10-23。目标环境：Minecraft 1.21.1、NeoForge、Java 21、Kotlin。
 
