@@ -4,7 +4,6 @@ import cn.solarmoon.spark_core.pack.modules.FModModule
 import cn.solarmoon.spark_core.sound.ClientSpreadingSoundPlayer
 import cn.solarmoon.spark_core.sound.ISoundSpreader
 import net.minecraft.client.Minecraft
-import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.sounds.SoundSource
 import net.minecraft.world.entity.Entity
@@ -12,6 +11,7 @@ import net.minecraft.world.phys.Vec3
 import net.neoforged.bus.api.SubscribeEvent
 import net.neoforged.neoforge.client.event.ClientTickEvent
 import net.neoforged.neoforge.client.event.RenderFrameEvent
+import net.neoforged.neoforge.event.level.LevelEvent
 import org.lwjgl.fmod.FMOD.FMOD_OK
 import org.lwjgl.fmod.FMODStudio.*
 import org.lwjgl.fmod.FMOD_3D_ATTRIBUTES
@@ -23,6 +23,7 @@ import java.util.UUID
 /** 客户端 FMOD 播放入口。2D 事件在听者原位播放，3D 事件跟随声源或落在世界定点。 */
 object FModSoundPlayer {
     private const val INTERIOR = "interior"
+    private const val REBASE_DISTANCE_SQUARED = 512.0 * 512.0
 
     /**
      * 3D 事件的声源形状。
@@ -38,7 +39,6 @@ object FModSoundPlayer {
     private class Voice(
         val handle: Long,
         val description: Long,
-        val level: ClientLevel,
         val category: SoundSource,
         val source: Source?,
         val spatial: Boolean
@@ -51,6 +51,9 @@ object FModSoundPlayer {
     }
 
     private val voices = mutableMapOf<UUID, Voice>()
+    // 客户端只有一个听者，所有定点与跟踪声源共用播放器的唯一原点。
+    private var audioOrigin: Vec3? = null
+    private var originMoved = false
 
     /** 查询指定 bank 是否已加载。实际播放是否可用以 [tryPlay] 的结果为准。 */
     @JvmStatic
@@ -80,7 +83,7 @@ object FModSoundPlayer {
 
     /**
      * 在世界的定点播放 3D 事件，一次性事件由此入口播放。
-     * 位置与速度只在启动时取一次，听者移动后相对位置每帧重算，多普勒取 [velocity]。
+     * 位置与速度只在启动时取一次，原点迁移时才重新提交三维属性，多普勒取 [velocity]。
      * 定点没有声源侧的听者判定，需要车内混音的事件由调用方把 `interior` 放进 [initialParams]。
      * 其余与声源版相同：服务端、资源缺失或启动失败时返回空。
      */
@@ -108,7 +111,7 @@ object FModSoundPlayer {
         if (!client.isSameThread || !eventPath.startsWith("event:/") || '\u0000' in eventPath) return null
         // 定点的位置与速度只有启动时这一份，非有限值在这里拦掉，避免写进原生混音。
         if (source is Source.Point && (!source.position.isFinite() || !source.velocity.isFinite())) return null
-        val level = client.level ?: return null
+        if (client.level == null) return null
         return synchronized(FModModule) {
             val bank = FModModule.loadedBanks[bankId] ?: return@synchronized null
             val studio = FModModule.studio
@@ -121,7 +124,7 @@ object FModSoundPlayer {
                     is3D[0] != 0
                 }
                 if (FMOD_Studio_EventDescription_CreateInstance(description, pointer) != FMOD_OK) return@use null
-                val voice = Voice(pointer[0], description, level, category, source, spatial)
+                val voice = Voice(pointer[0], description, category, source, spatial)
                 val uuid = UUID.randomUUID()
                 var started = false
                 try {
@@ -135,7 +138,8 @@ object FModSoundPlayer {
                     updateInterior(voice, client.cameraEntity, client.options.cameraType.isFirstPerson)
                     if (spatial) {
                         val attributes = FMOD_3D_ATTRIBUTES.malloc(stack)
-                        val origin = updateListener(studio, client, attributes) ?: return@use null
+                        // 同一轮已有的声源仍在原坐标系中；只有帧更新可以整体迁移原点。
+                        val origin = updateListener(studio, client, attributes, allowRebase = false) ?: return@use null
                         if (!updateSource(uuid, voice, origin, attributes)) return@use null
                     }
                     if (FMOD_Studio_EventInstance_Start(voice.handle) != FMOD_OK) return@use null
@@ -172,25 +176,50 @@ object FModSoundPlayer {
     }
 
     /** Studio 释放时废弃旧 UUID。bank 模块在持锁时调用。 */
-    internal fun onStudioReleased() {
+    internal fun onStudioReleased() = resetPlayback(releaseVoices = false)
+
+    /** 换维度或离开世界时，统一停止旧声源，不保留世界引用。 */
+    @SubscribeEvent
+    fun onLevelUnload(event: LevelEvent.Unload) {
+        if (event.level.isClientSide) {
+            synchronized(FModModule) { resetPlayback() }
+        }
+    }
+
+    /** 服务端重新配置后重新进入世界时，即使没有经过卸载事件或空世界帧也清理旧实例。 */
+    @SubscribeEvent
+    fun onLevelLoad(event: LevelEvent.Load) {
+        if (event.level.isClientSide) {
+            synchronized(FModModule) { resetPlayback() }
+        }
+    }
+
+    /**
+     * 清理当前世界的播放实例及音频原点。须在持有 FMOD 模块锁时调用。
+     * @param releaseVoices 是否由播放器停止并释放实例；Studio 整体释放时无需逐个调用原生接口
+     */
+    private fun resetPlayback(releaseVoices: Boolean = true) {
+        if (releaseVoices && FModModule.studio != 0L) voices.values.forEach { stopAndRelease(it) }
         voices.clear()
+        audioOrigin = null
+        originMoved = false
     }
 
     /** 客户端 tick 结束后取一次当前相机实体和视角，供本世界的活跃声源共用。 */
     @SubscribeEvent
     fun onClientTick(event: ClientTickEvent.Post) {
         val client = Minecraft.getInstance()
-        val level = client.level ?: return
+        if (client.level == null) return
         val cameraEntity = client.cameraEntity
         val firstPerson = client.options.cameraType.isFirstPerson
         synchronized(FModModule) {
             for (voice in voices.values) {
-                if (voice.level === level && !voice.fading) updateInterior(voice, cameraEntity, firstPerson)
+                if (!voice.fading) updateInterior(voice, cameraEntity, firstPerson)
             }
         }
     }
 
-    /** 在同一帧提交听者和全部 3D 声源的位姿，并清理已经结束的实例。 */
+    /** 在同一帧提交听者、跟踪声源与需要更新的定点声源，并清理已经结束的实例。 */
     @SubscribeEvent
     fun onFrame(event: RenderFrameEvent.Post) {
         val client = Minecraft.getInstance()
@@ -199,15 +228,18 @@ object FModSoundPlayer {
             if (studio == 0L) return
             MemoryStack.stackPush().use { stack ->
                 val state = stack.mallocInt(1)
-                val level = client.level
-                val attributes = if (level != null && voices.values.any { it.spatial && it.level === level }) {
+                // 服务端重新配置可能直接清空客户端世界，不派发卸载事件。
+                if (client.level == null) resetPlayback()
+                val attributes = if (voices.values.any { it.spatial }) {
                     FMOD_3D_ATTRIBUTES.malloc(stack)
                 } else null
                 val origin = attributes?.let { updateListener(studio, client, it) }
+                val rebase = originMoved
+                var rebaseComplete = origin != null
                 val iterator = voices.entries.iterator()
                 while (iterator.hasNext()) {
                     val (uuid, voice) = iterator.next()
-                    if (voice.level !== level || !syncOptions(voice, client)) {
+                    if (!syncOptions(voice, client)) {
                         iterator.remove()
                         stopAndRelease(voice)
                         continue
@@ -217,9 +249,16 @@ object FModSoundPlayer {
                     ) {
                         iterator.remove()
                         FMOD_Studio_EventInstance_Release(voice.handle)
-                    } else if (voice.spatial && origin != null && attributes != null) {
-                        updateSource(uuid, voice, origin, attributes)
+                    } else if (voice.spatial && origin != null && (rebase || voice.source is Source.Tracking)) {
+                        // 跟踪声源逐帧提交；定点只在全局原点迁移时重新提交。
+                        if (!updateSource(uuid, voice, origin, attributes)) rebaseComplete = false
                     }
+                }
+                if (attributes == null) {
+                    audioOrigin = null
+                    originMoved = false
+                } else if (rebaseComplete) {
+                    originMoved = false
                 }
                 // 暂停和退出到菜单时也要提交停止与释放命令。
                 val result = FMOD_Studio_System_Update(studio)
@@ -228,16 +267,33 @@ object FModSoundPlayer {
         }
     }
 
-    /** 提交听者朝向和世界速度，返回本帧共享的相机原点。 */
-    private fun updateListener(studio: Long, client: Minecraft, attributes: FMOD_3D_ATTRIBUTES): Vec3? {
+    /**
+     * 选择本轮共用的音频原点，靠近相机但不跟随相机逐帧移动。
+     * @param current 当前原点，尚未初始化时为空
+     * @param position 相机的有限世界坐标
+     * @param allowRebase 是否允许迁移已有原点；单个实例启动时不允许
+     */
+    internal fun selectAudioOrigin(current: Vec3?, position: Vec3, allowRebase: Boolean): Vec3 =
+        if (current == null || allowRebase && current.distanceToSqr(position) > REBASE_DISTANCE_SQUARED) position else current
+
+    /** 提交听者的局部坐标、朝向和世界速度，返回本轮共享的音频原点。 */
+    private fun updateListener(
+        studio: Long, client: Minecraft, attributes: FMOD_3D_ATTRIBUTES, allowRebase: Boolean = true
+    ): Vec3? {
         val camera = client.gameRenderer.mainCamera
         val cameraEntity = client.cameraEntity
-        val origin = if (camera.isInitialized) camera.position else cameraEntity?.eyePosition ?: return null
+        val position = if (camera.isInitialized) camera.position else cameraEntity?.eyePosition ?: return null
         val velocity = if (client.isPaused) Vec3.ZERO else ClientSpreadingSoundPlayer.getListenerVelocity(cameraEntity)
-        if (!origin.isFinite()) return null
+        if (!position.isFinite()) return null
 
-        // 先用 double 减去相机原点，再写 float。远离世界原点时也能保留附近声源的相对位置精度。
-        attributes.`position$`().setFrom(Vec3.ZERO)
+        val previous = audioOrigin
+        val origin = selectAudioOrigin(previous, position, allowRebase)
+        if (origin !== previous) {
+            audioOrigin = origin
+            if (previous != null) originMoved = true
+        }
+        // 听者与声源都在同一个稳定的局部坐标系中运动，定点声源不再随相机移动反复提交。
+        attributes.`position$`().setFrom(position.subtract(origin))
         attributes.velocity().setFrom(if (velocity.isFinite()) velocity else Vec3.ZERO)
         if (camera.isInitialized) {
             val forward = camera.lookVector
@@ -258,13 +314,14 @@ object FModSoundPlayer {
             is Source.Tracking -> source.spreader.getPosition(uuid)
             is Source.Point -> source.position
         }
-        val velocity = if (voice.paused) Vec3.ZERO else when (source) {
-            is Source.Tracking -> source.spreader.getSpeed(uuid)
+        val velocity = when (source) {
+            is Source.Tracking -> if (voice.paused) Vec3.ZERO else source.spreader.getSpeed(uuid)
             is Source.Point -> source.velocity
         }
         val relative = position.subtract(origin)
         if (!relative.isFinite()) return false
         attributes.`position$`().setFrom(relative)
+        // 原点迁移只改变位置坐标，速度仍是调用方提供的真实世界速度。
         attributes.velocity().setFrom(if (velocity.isFinite()) velocity else Vec3.ZERO)
         attributes.forward().set(0f, 0f, -1f)
         attributes.up().set(0f, 1f, 0f)
@@ -294,10 +351,10 @@ object FModSoundPlayer {
     /** 仅控制当前世界内的实例，原生调用和 bank 重载共用同一把锁。 */
     private inline fun control(uuid: UUID, action: (Voice) -> Boolean): Boolean {
         val client = Minecraft.getInstance()
-        if (!client.isSameThread) return false
+        if (!client.isSameThread || client.level == null) return false
         return synchronized(FModModule) {
             val voice = voices[uuid] ?: return@synchronized false
-            voice.level === client.level && action(voice)
+            action(voice)
         }
     }
 

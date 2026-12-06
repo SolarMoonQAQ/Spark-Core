@@ -160,7 +160,8 @@ public class SpreadingSoundHelper {
 
     /**
      * 在世界的定点播放一次性 FMOD 事件，位置与速度只在启动时取一次。
-     * 3D 事件按该点的世界坐标衰减，听者移动后相对位置每帧重算；服务端或实例起不来时返回 null。
+     * 3D 事件按该点的世界坐标衰减；听者移动不需重复提交定点，音频坐标原点迁移时才重写位置。
+     * 服务端或实例起不来时返回 null。
      */
     @Nullable
     public static UUID tryPlayFmodSound(Level level, ResourceLocation bankId, String eventPath,
