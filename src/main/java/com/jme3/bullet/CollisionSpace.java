@@ -619,6 +619,39 @@ public class CollisionSpace extends NativePhysicsObject {
     }
 
     /**
+     * 按对象所属组射线查询，结果保持原有的命中比例排序。
+     *
+     * @param from 起点（物理空间坐标）
+     * @param to 终点（物理空间坐标）
+     * @param includeGroups 接受的碰撞组位掩码；0 返回空结果
+     * @return 新建的结果列表
+     */
+    public List<PhysicsRayTestResult> rayTest(Vector3f from, Vector3f to, int includeGroups) {
+        return rayTest(from, to, includeGroups, new ArrayList<>(10));
+    }
+
+    /**
+     * 按对象所属组过滤全命中结果，不使用对象的碰撞掩码。
+     *
+     * @param from 起点（物理空间坐标）
+     * @param to 终点（物理空间坐标）
+     * @param includeGroups 接受的碰撞组位掩码；0 返回空结果
+     * @param results 可复用的结果列表，调用时清空
+     * @return results，按原有比较器排序
+     */
+    public List<PhysicsRayTestResult> rayTest(Vector3f from, Vector3f to,
+            int includeGroups, List<PhysicsRayTestResult> results) {
+        if (includeGroups == 0) {
+            results.clear();
+        } else {
+            rayTestRaw(from, to, results);
+            results.removeIf(hit -> (hit.getCollisionObject().getCollisionGroup() & includeGroups) == 0);
+            results.sort(hitFractionComparator);
+        }
+        return results;
+    }
+
+    /**
      * Remove the specified object from the space.
      *
      * @param object the object to remove, or null
@@ -728,6 +761,28 @@ public class CollisionSpace extends NativePhysicsObject {
         sweepTestNative(
                 shapeId, start, end, spaceId, results, allowedCcdPenetration);
 
+        return results;
+    }
+
+    /**
+     * 按对象所属组过滤全命中扫掠，不改变原有命中顺序。
+     *
+     * @param shape 待扫掠凸形状
+     * @param start 起始位姿（物理空间坐标）
+     * @param end 终止位姿（物理空间坐标）
+     * @param includeGroups 接受的碰撞组位掩码；0 返回空结果
+     * @param results 可复用的结果列表，调用时清空
+     * @param allowedCcdPenetration 传给 Bullet 的允许穿透量（物理空间单位）
+     * @return results，保留命中相对顺序
+     */
+    public List<PhysicsSweepTestResult> sweepTest(ConvexShape shape, Transform start, Transform end,
+            int includeGroups, List<PhysicsSweepTestResult> results, float allowedCcdPenetration) {
+        if (includeGroups == 0) {
+            results.clear();
+        } else {
+            sweepTest(shape, start, end, results, allowedCcdPenetration);
+            results.removeIf(hit -> (hit.getCollisionObject().getCollisionGroup() & includeGroups) == 0);
+        }
         return results;
     }
 

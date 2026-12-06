@@ -1,33 +1,96 @@
 package cn.solarmoon.spark_core.physics.level
 
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
+import cn.solarmoon.spark_core.physics.query.QueryBroadphase
+import cn.solarmoon.spark_core.physics.query.QueryIndexMode
 import com.jme3.bullet.PhysicsSpace
 import com.jme3.bullet.collision.PhysicsCollisionObject
+import com.jme3.bullet.collision.PhysicsRayTestResult
+import com.jme3.bullet.collision.PhysicsSweepTestResult
+import com.jme3.bullet.collision.shapes.ConvexShape
 import com.jme3.bullet.objects.PhysicsRigidBody
+import com.jme3.math.Transform
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Quatd
 import com.simsilica.mathd.Vec3d
+import net.minecraft.world.phys.AABB
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 只读物理快照世界。
  *
  * 用于主线程进行 rayTest / sweepTest / contactTest。
+ * 成员仅由 [syncStructure] 同步；调用方不得使用继承的增删接口直接改动快照。
+ * `contactTest` 的查询对象无需加入快照。
  *
  * 特性：
  * - 不参与物理积分
  * - 不触发任何 PhysicsBodyEvent
  * - 不触发 owner setter
- * - 不 clone shape
+ * - 不复制 shape；参与索引的形状（含复合子形状）一旦发布就不再原地修改
  * - 结构稳定，增量同步
  */
-class WorldSnapshot(
-    world: PhysicsWorld
-) : PhysicsSpace(
+class WorldSnapshot internal constructor() : PhysicsSpace(
     PhysicsSpaceBounds.min(),
     PhysicsSpaceBounds.max(),
     BroadphaseType.DBVT, 1
 ) {
+    constructor(@Suppress("UNUSED_PARAMETER") world: PhysicsWorld) : this()
+
+    private val queryBroadphase = QueryBroadphase().apply {
+        setIndexMode(CollisionGroups.PHYSICS_BODY, QueryIndexMode.ARRAY)
+    }
+
+    /**
+     * 设置单个碰撞组的索引模式，仅在首次同步位姿前配置，不影响 Bullet 中的可见性。
+     * 需要原地修改形状、缩放或边距的碰撞组必须用 NONE；索引组运行时换形应替换整个形状，
+     * 新形状会随下一次快照同步生效。
+     *
+     * @param group 单比特碰撞组，不接受多组掩码
+     * @param mode 该组的索引模式；默认仅 PHYSICS_BODY 使用 ARRAY，其他组为 NONE
+     */
+    fun setQueryIndexMode(group: Int, mode: QueryIndexMode) {
+        queryBroadphase.setIndexMode(group, mode)
+    }
+
+    /**
+     * 判断是否能跳过给定范围内的物理查询。仅在所选各组都可判空时返回 true；
+     * false 表示可能有候选或索引不完整，不代表已经命中。
+     * 批量使用时，范围必须包含所有射线或扫掠形状沿途占据的空间及其必要余量。
+     *
+     * @param bounds 查询范围（物理空间坐标，闭区间）
+     * @param includeGroups 对象所属碰撞组的位掩码；0 始终可跳过
+     * @return 能确认范围内没有所选组的候选时为 true
+     */
+    fun canSkip(bounds: AABB, includeGroups: Int): Boolean = queryBroadphase.canSkip(bounds, includeGroups)
+
+    override fun destroy() {
+        queryBroadphase.clear()
+        snapshotMap.clear()
+        trackedBodies.clear()
+        super.destroy()
+    }
+
+    override fun rayTest(from: Vector3f, to: Vector3f, includeGroups: Int,
+                         results: MutableList<PhysicsRayTestResult>): MutableList<PhysicsRayTestResult> {
+        if (!queryBroadphase.canSkipRay(from, to, includeGroups))
+            return super.rayTest(from, to, includeGroups, results)
+        results.clear()
+        return results
+    }
+
+    override fun sweepTest(shape: ConvexShape, start: Transform, end: Transform, includeGroups: Int,
+                           results: MutableList<PhysicsSweepTestResult>, allowedCcdPenetration: Float): MutableList<PhysicsSweepTestResult> {
+        if (!queryBroadphase.canSkipSweep(shape, start, end, includeGroups, allowedCcdPenetration))
+            return super.sweepTest(shape, start, end, includeGroups, results, allowedCcdPenetration)
+        results.clear()
+        return results
+    }
+
+    // 仅在原有 native 更新也完成后，查询才可消费刚生成的数组。
+    override fun update(timeInterval: Float, maxSteps: Int, stepFlags: Int) {
+        queryBroadphase.publishAfter { super.update(timeInterval, maxSteps, stepFlags) }
+    }
 
     /**
      * 主世界 PCO -> 快照 PCO 映射
@@ -101,6 +164,7 @@ class WorldSnapshot(
      */
     fun syncStructure() {
         if (!structureDirty) return
+        queryBroadphase.invalidate()
 
         // 1️⃣ 删除已经不存在的
         val iterator = snapshotMap.entries.iterator()
@@ -127,14 +191,14 @@ class WorldSnapshot(
     /**
      * 同步 transform（每 tick 调用）
      */
-    fun syncTransform() {
+    fun syncTransform() = queryBroadphase.prepare {
         for ((main, snap) in snapshotMap) {
-            // Entity proxies replace their shape when the tracked entity dimensions change.
+            // 换形与位姿在同次快照生效，旧快照仍引用原形状。
             if (snap.collisionShape !== main.collisionShape) {
                 snap.collisionShape = main.collisionShape
             }
-            if (!main.isStatic)
-                syncPose(main, snap)
+            val syncedOrigin = if (main.isStatic) null else syncPose(main, snap)
+            queryBroadphase.add(snap, syncedOrigin)
         }
     }
 
@@ -152,13 +216,14 @@ class WorldSnapshot(
      *
      * 缩放没有 Dp 写入入口，且快照与主刚体**共享同一个 shape**，保持 float 与原逻辑一致。
      */
-    private fun syncPose(main: PhysicsRigidBody, snap: PhysicsRigidBody) {
+    private fun syncPose(main: PhysicsRigidBody, snap: PhysicsRigidBody): Vec3d {
         main.getPhysicsLocationDp(poseLocationScratch)
         main.getPhysicsRotationDp(poseRotationScratch)
         main.getScale(poseScaleScratch)
         snap.setPhysicsLocationDp(poseLocationScratch)
         snap.setPhysicsRotationDp(poseRotationScratch)
         snap.setPhysicsScale(poseScaleScratch)
+        return poseLocationScratch
     }
 
     /**
