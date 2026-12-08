@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.model
 
 import cn.solarmoon.spark_core.animation.anim.KeyAnimData
+import cn.solarmoon.spark_core.animation.model.origin.OBone
 import cn.solarmoon.spark_core.util.rotLerp
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
@@ -40,8 +41,15 @@ class BonePose(
     
     fun getLocalTransform(partialTicks: Number = 1.0) = oLocalTransform.lerp(localTransform, partialTicks.toDouble())
     
-    fun getLocalTransformMatrix(partialTicks: Number = 1.0) = Matrix4f().apply {
-        val bone = model.origin.getBone(name) ?: return@apply
+    /** 计算当前骨骼的局部变换；默认取最新姿态采样，找不到骨骼定义时返回单位矩阵。 */
+    @JvmOverloads
+    fun getLocalTransformMatrix(partialTicks: Number = 1.0): Matrix4f {
+        val bone = model.origin.getBone(name) ?: return Matrix4f()
+        return getLocalTransformMatrix(bone, partialTicks)
+    }
+
+    /** 使用调用方已校验的骨骼定义，避免与采样期间换代的模型资源混用。 */
+    internal fun getLocalTransformMatrix(bone: OBone, partialTicks: Number) = Matrix4f().apply {
         translate(bone.pivot.toVector3f())
         translate(getLocalPosition(partialTicks).toVector3f())
         rotateZYX(getLocalRotation(partialTicks).add(bone.rotation).toVector3f())

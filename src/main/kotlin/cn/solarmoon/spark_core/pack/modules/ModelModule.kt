@@ -44,6 +44,7 @@ class ModelModule: SparkPackModule {
         val geometryArray = json.asJsonObject.getAsJsonArray("minecraft:geometry")
         val geometry = geometryArray.first().asJsonObject
         val bonesArray = geometry.getAsJsonArray("bones")
+        val id = ResourceLocation.fromNamespaceAndPath(namespace, fileName.removeSuffix(".json"))
 
         // 单独读取贴图长宽
         val texture = geometry.getAsJsonObject("description")
@@ -69,6 +70,15 @@ class ModelModule: SparkPackModule {
             
             // 解析mesh数据
             val mesh = parseMeshFromBone(boneEntry.key, bonesArray, coord.x, coord.y)
+            mesh?.polygons?.forEachIndexed { faceIndex, polygon ->
+                if (!polygon.supportsConvexFan()) {
+                    throw PackContentException(Component.translatableWithFallback(
+                        "spark_core.pack.error.model_mesh_face",
+                        "Model %s, bone %s, poly_mesh face %s: expected a convex polygon with ordered vertices.",
+                        id.toString(), bone.name, faceIndex
+                    ))
+                }
+            }
             
             val locators = bone.locators.mapValues { (_, value) ->
                 OLocator(
@@ -87,8 +97,6 @@ class ModelModule: SparkPackModule {
                 mesh
             )
         }
-        val id = ResourceLocation.fromNamespaceAndPath(namespace, fileName.removeSuffix(".json"))
-
         OModel.ORIGINS[ModelIndex(pathSegments[0], id)] = OModel(coord.x, coord.y, LinkedHashMap(bones))
     }
     

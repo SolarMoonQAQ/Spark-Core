@@ -53,19 +53,12 @@ object ARBoneRenderer : IAcceleratedRenderer<OBone> {
 
                 // 1. 烘焙所有Cube —— 应用cube的局部变换（pivot + rotation）
                 for (cube in bone.cubes) {
-                    val localTransform = cube.buildLocalTransformMatrix()
-                    val localNormalMatrix = cube.buildLocalNormalMatrix()
                     for (i in cube.polygonSet.indices) {
                         val polygon = cube.polygonSet[i]
-                        // 静态UV剔除：全部uv为0的面不渲染
-                        if (polygon.u1 == 0f && polygon.u2 == 0f &&
-                            polygon.v1 == 0f && polygon.v2 == 0f
-                        ) continue
-                        // 变换法线到骨骼局部空间
-                        localNormalMatrix.transform(polygon.normal, tmpNormal)
+                        if (!polygon.hasUv) continue
+                        cube.transformLocalNormal(polygon, tmpNormal)
                         for (vertex in polygon.vertexes) {
-                            // 变换顶点位置到骨骼局部空间
-                            localTransform.transformPosition(vertex.x, vertex.y, vertex.z, tmpPos)
+                            cube.transformLocalPosition(vertex, tmpPos)
                             // 烘焙时 overlay/light 传 0（与 SimpleBedrockModel 参考实现一致）：
                             // 光照/叠加/颜色由下方 mesh.write() 每帧以 varying 提供，不固化进缓存顶点
                             meshBuilder.addVertex(
@@ -81,7 +74,7 @@ object ARBoneRenderer : IAcceleratedRenderer<OBone> {
                 // 2. 烘焙Mesh（OMesh）—— 顶点已在骨骼局部空间，无需额外变换
                 bone.mesh?.let { mesh ->
                     for (polygon in mesh.polygons) {
-                        for (vertex in polygon.vertices) {
+                        polygon.forEachRenderQuadVertex { vertex ->
                             // 同上：overlay/light 烘焙传 0，由每帧 write 提供
                             meshBuilder.addVertex(
                                 vertex.position.x.toFloat(), vertex.position.y.toFloat(), vertex.position.z.toFloat(),

@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
 import cn.solarmoon.spark_core.animation.model.ModelIndex
+import cn.solarmoon.spark_core.animation.model.surface.SurfaceGeometry
 import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
 import net.minecraft.network.codec.ByteBufCodecs
@@ -15,6 +16,8 @@ data class OModel(
     val textureHeight: Int,
     val bones: LinkedHashMap<String, OBone>,
 ) {
+    /** 按资源实例惰性提取；共享同一原始模型的实例复用静态表面数据。 */
+    internal val surfaceGeometry by lazy { SurfaceGeometry.extract(this) }
 
     val locators: LinkedHashMap<String, OLocator> = LinkedHashMap()
 

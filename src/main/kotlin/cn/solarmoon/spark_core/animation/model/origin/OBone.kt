@@ -11,6 +11,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3f
 import org.joml.Matrix4f
 import java.util.*
+import kotlin.math.abs
 
 data class OBone(
     val name: String,
@@ -47,6 +48,23 @@ data class OBone(
      * 获取当前骨骼组的父组，没有就返回null
      */
     fun getParent(): OBone? = parentName?.let { rootModel.getBone(it) }
+
+    /**
+     * 判断当前姿态下骨骼及其父链是否可见，供底模绘制与表面查询共用。
+     * 任一节点的三个缩放分量绝对值都小于 `0.001`，或父链缺少姿态时，视为不可见。
+     * 仿射矩阵是否可逆不属于可见性判定。
+     */
+    internal fun isVisibleAt(pose: ModelPose, partialTick: Float): Boolean {
+        var bone: OBone? = this
+        var remaining = pose.bonePoses.size
+        while (bone != null) {
+            if (remaining-- == 0) return false
+            val scale = pose.bonePoses[bone.name]?.getLocalScale(partialTick) ?: return false
+            if (abs(scale.x) < 0.001 && abs(scale.y) < 0.001 && abs(scale.z) < 0.001) return false
+            bone = bone.getParent()
+        }
+        return true
+    }
 
     /**
      * 判断当前骨骼是否是传入的骨骼的子代骨骼

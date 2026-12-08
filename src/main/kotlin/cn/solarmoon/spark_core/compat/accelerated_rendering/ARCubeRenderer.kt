@@ -33,18 +33,13 @@ object ARCubeRenderer : IAcceleratedRenderer<OCube> {
             .computeIfAbsent(extension) {
                 val culledMeshCollector = CulledMeshCollector(extension)
                 val meshBuilder: VertexConsumer = extension.decorate(culledMeshCollector)
+                val pos = Vector3f()
                 for (i in cube.polygonSet.indices) {
                     val polygon = cube.polygonSet[i]
-                    // 静态 UV 剔除
-                    if (
-                        polygon.u1 == 0f &&
-                        polygon.u2 == 0f &&
-                        polygon.v1 == 0f &&
-                        polygon.v2 == 0f
-                    ) continue
+                    if (!polygon.hasUv) continue
                     val normal = cube.buildLocalTransformMatrix().transformDirection(polygon.normal)
                     for (vertex in polygon.vertexes) {
-                        val pos = cube.buildLocalTransformMatrix().transformPosition(Vector3f(vertex.x, vertex.y, vertex.z))
+                        cube.transformLocalPosition(vertex, pos)
                         // 烘焙时 overlay/light 传 0（与 SimpleBedrockModel 参考实现一致）：
                         // 光照/叠加/颜色是每帧动态数据，由下方 mesh.write() 的 varying 提供，
                         // 不能固化进缓存的 mesh 顶点，否则首次渲染时的亮度会被永久缓存（如淡入阶段的满亮度）

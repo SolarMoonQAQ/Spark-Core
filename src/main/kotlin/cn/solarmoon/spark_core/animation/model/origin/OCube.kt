@@ -121,6 +121,14 @@ data class OCube(
         return Matrix4f(cachedLocalTransformMatrix)
     }
 
+    /** 将源顶点换到骨骼输入空间，结果写入调用者的临时量。 */
+    internal fun transformLocalPosition(vertex: OVertex, dest: Vector3f): Vector3f =
+        cachedLocalTransformMatrix.transformPosition(vertex.x, vertex.y, vertex.z, dest)
+
+    /** 将面定义的光照法线换到骨骼输入空间，不执行面向修正或渲染剔除。 */
+    internal fun transformLocalNormal(polygon: OPolygon, dest: Vector3f): Vector3f =
+        cachedLocalNormalMatrix.transform(polygon.normal, dest)
+
     /** 用于渲染顶点的临时变量，避免大量新建对象 */
     private val tmpPos = Vector3f()
     private val tmpFinalNormalM3 = Matrix3f()
@@ -170,13 +178,8 @@ data class OCube(
         for (i in polygonSet.indices) {
             val polygon = polygonSet[i]
 
-            // 1. 静态 UV 剔除
-            if (!force &&
-                polygon.u1 == 0f &&
-                polygon.u2 == 0f &&
-                polygon.v1 == 0f &&
-                polygon.v2 == 0f
-            ) continue
+            // 1. 静态 UV 剔除；强制绘制仍可显示缺面。
+            if (!force && !polygon.hasUv) continue
 
             // 计算视图空间法线
             tmpFinalNormalM3.transform(polygon.normal, tmpNormal)

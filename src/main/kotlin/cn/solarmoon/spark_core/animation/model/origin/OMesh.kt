@@ -96,7 +96,7 @@ data class OMesh(
         
         // 渲染每个多边形
         for (polygon in polygons) {
-            val vertexNormal = polygon.vertices[0].normal
+            val vertexNormal = polygon.vertices.firstOrNull()?.normal ?: continue
             tmpFinalNormalM3.transform(
                 vertexNormal.x.toFloat(),
                 vertexNormal.y.toFloat(),
@@ -151,7 +151,7 @@ data class OMesh(
 //                }
 //            }
             // 2. 渲染多边形顶点
-            for (vertex in polygon.vertices) {
+            polygon.forEachRenderQuadVertex { vertex ->
                 // 变换顶点位置
                 val worldPos = matrix4f.transformPosition(
                     vertex.position.x.toFloat(),

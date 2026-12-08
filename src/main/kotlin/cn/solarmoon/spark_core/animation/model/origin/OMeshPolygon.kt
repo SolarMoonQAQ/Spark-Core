@@ -17,6 +17,47 @@ data class OMeshPolygon(
      * 顶点数量（缓存）
      */
     val vertexCount: Int = vertices.size
+
+    /** 按 `(0, i, i + 1)` 的扇形拓扑遍历三角形，并传出从零开始的面内三角形索引。 */
+    inline fun forEachFanTriangle(consume: (Int, OMeshVertex, OMeshVertex, OMeshVertex) -> Unit) {
+        for (i in 1 until vertices.lastIndex) {
+            consume(i - 1, vertices[0], vertices[i], vertices[i + 1])
+        }
+    }
+
+    /** QUADS 通道中的每个独立四元组只表示一个扇形三角形，不跨多边形拼接。 */
+    internal inline fun forEachRenderQuadVertex(consume: (OMeshVertex) -> Unit) {
+        forEachFanTriangle { _, a, b, c ->
+            consume(a)
+            consume(b)
+            consume(c)
+            consume(c)
+        }
+    }
+
+    /** 检查顶点顺序是否支持凸多边形的扇形三角化；共线面交给表面提取跳过退化三角形。 */
+    internal fun supportsConvexFan(): Boolean {
+        if (vertices.size <= 3) return true
+        val origin = vertices.first().position
+        var area = Vec3.ZERO
+        var scaleSq = 0.0
+        forEachFanTriangle { _, _, b, c ->
+            val ab = b.position.subtract(origin)
+            val ac = c.position.subtract(origin)
+            val cross = ab.cross(ac)
+            if (cross.lengthSqr() > area.lengthSqr()) area = cross
+            scaleSq = maxOf(scaleSq, ab.lengthSqr(), ac.lengthSqr())
+        }
+        if (area.lengthSqr() == 0.0) return true
+        val tolerance = area.length() * scaleSq * 1e-9
+        for (i in vertices.indices) {
+            val start = vertices[i].position
+            val end = vertices[(i + 1) % vertices.size].position
+            val edge = end.subtract(start)
+            if (vertices.any { edge.cross(it.position.subtract(start)).dot(area) < -tolerance }) return false
+        }
+        return true
+    }
     
     /**
      * 计算多边形中心（用于面剔除）

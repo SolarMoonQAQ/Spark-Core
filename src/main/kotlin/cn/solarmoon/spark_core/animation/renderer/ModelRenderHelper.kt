@@ -8,7 +8,6 @@ import cn.solarmoon.spark_core.compat.accelerated_rendering.ARCompat
 import cn.solarmoon.spark_core.compat.sodium.SodiumCompat
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
-import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3f
 import org.joml.Matrix4f
 
@@ -17,11 +16,6 @@ object ModelRenderHelper {
 
 val tmpM4 = Matrix4f()
 val tmpM3 = Matrix3f()
-
-/** 判断 Vec3 三个分量是否都接近零（用于骨骼 scale≈0 检测） */
-private fun Vec3.isScaleNearZero(): Boolean {
-    return this.x < 0.001 && this.y < 0.001 && this.z < 0.001
-}
 
 @JvmOverloads
 fun OBone.render(
@@ -35,17 +29,7 @@ fun OBone.render(
     force: Boolean = false,
     skipAcceleration: Boolean = false // 是否跳过 AR/Sodium 加速管线（用于FBO等需要立即提交顶点的场景）
 ) {
-    // 自身 scale≈0 → 跳过整条子树渲染（Molang 几何裁剪入口）
-    val selfScale = pose.getBonePose(name)?.getLocalScale(partialTick) ?: return
-    if (selfScale.isScaleNearZero()) return
-
-    // 任一父骨骼 scale≈0 → 整条子树跳过
-    var parent: OBone? = getParent()
-    while (parent != null) {
-        val parentScale = pose.getBonePose(parent.name)?.getLocalScale(partialTick)
-        if (parentScale != null && parentScale.isScaleNearZero()) return
-        parent = parent.getParent()
-    }
+    if (!isVisibleAt(pose, partialTick)) return
 
     tmpM4.identity()
     tmpM3.identity()
@@ -59,8 +43,6 @@ fun OBone.render(
     val worldM4 = Matrix4f(poseEntry.pose()).mul(tmpM4)
     val worldM3 = Matrix3f(poseEntry.normal()).mul(tmpM3)
 
-    // 优先使用骨骼级加速渲染 —— 将整个骨骼的cube和mesh合批为单个mesh，一次draw call
-    // skipAcceleration=true 时跳过AR/Sodium加速管线，回退到传统逐cube渲染（如FBO渲染需要立即提交顶点）
     if (!skipAcceleration && ARCompat.IS_LOADED && ARCompat.renderBoneWithAR(
             this, worldM4, worldM3, buffer, packedLight, packedOverlay, color
         )
@@ -91,10 +73,10 @@ fun OBone.render(
         )
     }
 
-    // 渲染mesh（可为null）
+    // Mesh 直接提交变换后的位置，不读取 PoseStack；底模与贴花使用相同的根变换。
     mesh?.renderVertexes(
-        tmpM4,
-        tmpM3,
+        worldM4,
+        worldM3,
         buffer,
         packedLight,
         packedOverlay,

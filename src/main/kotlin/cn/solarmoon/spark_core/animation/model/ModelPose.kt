@@ -11,6 +11,9 @@ class ModelPose(
 
     val bonePoses = hashMapOf<String, BonePose>()
 
+    /** 构造姿态时的原始模型，用于识别资源重载后尚未同步的姿态。 */
+    internal val sourceOrigin = model.origin
+
     /**
      * 骨骼姿态预缓存列表，与 [bonePoses] 存储相同的 BonePose 实例（同一引用），
      * 顺序与 origin.bones 一致。热路径直接 for 循环遍历，消除双重映射开销。
@@ -18,8 +21,8 @@ class ModelPose(
     val bonePoseList: List<BonePose>
 
     init {
-        val entries = ArrayList<BonePose>(model.origin.bones.size)
-        for (bone in model.origin.bones.values) {
+        val entries = ArrayList<BonePose>(sourceOrigin.bones.size)
+        for (bone in sourceOrigin.bones.values) {
             val pose = BonePose(model, bone.name)
             bonePoses[bone.name] = pose
             entries.add(pose)

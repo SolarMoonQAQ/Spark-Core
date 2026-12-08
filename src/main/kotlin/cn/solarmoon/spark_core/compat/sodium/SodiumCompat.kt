@@ -100,10 +100,7 @@ object SodiumCompat {
                 val cn20 = tmpCombinedNormalM3.m20(); val cn21 = tmpCombinedNormalM3.m21(); val cn22 = tmpCombinedNormalM3.m22()
 
                 for (polygon in cube.polygonSet) {
-                    // 静态 UV 剔除
-                    if (polygon.u1 == 0f && polygon.u2 == 0f &&
-                        polygon.v1 == 0f && polygon.v2 == 0f
-                    ) continue
+                    if (!polygon.hasUv) continue
 
                     // 变换法线
                     val nx = cn00 * polygon.normal.x() + cn01 * polygon.normal.y() + cn02 * polygon.normal.z()
@@ -132,7 +129,7 @@ object SodiumCompat {
             // ---- 2. 渲染 Mesh（顶点已在骨骼局部空间）----
             bone.mesh?.let { mesh ->
                 for (polygon in mesh.polygons) {
-                    for (vertex in polygon.vertices) {
+                    polygon.forEachRenderQuadVertex { vertex ->
                         val vx = vertex.position.x.toFloat()
                         val vy = vertex.position.y.toFloat()
                         val vz = vertex.position.z.toFloat()
@@ -220,10 +217,7 @@ object SodiumCompat {
 
         try {
             for (polygon in cube.polygonSet) {
-                // 静态 UV 剔除
-                if (polygon.u1 == 0f && polygon.u2 == 0f &&
-                    polygon.v1 == 0f && polygon.v2 == 0f
-                ) continue
+                if (!polygon.hasUv) continue
 
                 // 变换法线
                 val nx = cn00 * polygon.normal.x() + cn01 * polygon.normal.y() + cn02 * polygon.normal.z()

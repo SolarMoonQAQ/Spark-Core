@@ -21,6 +21,9 @@ data class OPolygon(
 
     val normal get() = direction.step()
 
+    /** 四个原始 UV 值全零时视为缺面；从纹理原点开始但有非零范围的面仍然存在。 */
+    internal val hasUv get() = u1 != 0f || u2 != 0f || v1 != 0f || v2 != 0f
+
     /**
      * 多边形的尺寸(长度量纲)，根据顶点包围盒粗略估算
      */
