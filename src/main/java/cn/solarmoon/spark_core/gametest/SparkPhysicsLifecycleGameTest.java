@@ -14,6 +14,7 @@ import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.shapes.BoxCollisionShape;
 import com.jme3.bullet.objects.PhysicsGhostObject;
 import com.jme3.bullet.objects.PhysicsRigidBody;
+import com.jme3.bullet.util.NativeLibrary;
 import com.simsilica.mathd.Vec3d;
 import kotlin.jvm.JvmClassMappingKt;
 import net.minecraft.core.BlockPos;
@@ -42,6 +43,9 @@ public final class SparkPhysicsLifecycleGameTest {
     public static void bodyAttachmentIsReversible(GameTestHelper helper) {
         PhysicsLevel physics = SparkLevel.getPhysicsLevel(helper.getLevel());
         PhysicsWorld world = physics.getWorld();
+        var snapshot = physics.getWorldSnapshot();
+        helper.assertTrue(world.getWorldSnapshot() == snapshot, "实时世界应转发维度快照");
+        helper.assertTrue(snapshot.jniEnvId() == NativeLibrary.jniEnvId(), "快照应由服务端主线程创建");
         BlockPos pos = helper.absolutePos(new BlockPos(2, 2, 2));
         Vec3d center = new Vec3d(pos.getX() + 0.5, pos.getY() + 2.0, pos.getZ() + 0.5);
         PhysicsHost host = new PhysicsHost() {
@@ -74,6 +78,10 @@ public final class SparkPhysicsLifecycleGameTest {
         CompletableFuture<Void> reattached = new CompletableFuture<>();
         helper.startSequence()
                 .thenExecute(() -> inPhysics(physics, attached, () -> {
+                    helper.assertTrue(world.jniEnvId() == NativeLibrary.jniEnvId(), "实时世界应在其创建线程步进");
+                    helper.assertTrue(physics.getSingleThreadMode() == (snapshot.jniEnvId() == NativeLibrary.jniEnvId()),
+                            "多线程下实时步进和快照刷新应各自留在所属线程");
+                    helper.assertTrue(world.getWorldSnapshot() == snapshot, "物理线程应拿到同一份快照");
                     world.attachBody(body);
                     world.attachBody(body);
                     world.attachBody(ghost);

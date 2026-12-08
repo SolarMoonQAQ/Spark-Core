@@ -35,6 +35,26 @@ class WorldSnapshotQueryTest {
     private val distantBounds = AABB(100.0, 100.0, 100.0, 101.0, 101.0, 101.0)
 
     @Test
+    fun `重启清空旧代理但保留各组索引配置`() = withSnapshot { snapshot ->
+        val from = Vector3f(-2f, 0f, 0f)
+        val to = Vector3f(2f, 0f, 0f)
+        snapshot.markAdd(body(PAWN, 0.0))
+        snapshot.publish()
+        assertEquals(1, snapshot.rayTest(from, to, PAWN).size)
+        assertTrue(snapshot.canSkip(distantBounds, PAWN))
+
+        snapshot.reset()
+        assertTrue(snapshot.rayTest(from, to).isEmpty(), "原生查询也不能命中旧代理")
+        assertFalse(snapshot.canSkip(distantBounds, PAWN), "清空后尚未发布新的索引")
+
+        snapshot.markAdd(body(PAWN, 10.0))
+        snapshot.publish()
+        assertTrue(snapshot.canSkip(distantBounds, PAWN), "重新发布后仍按 PAWN 索引判空")
+        assertTrue(snapshot.rayTest(from, to).isEmpty(), "旧刚体不能重新同步入世")
+        assertEquals(1, snapshot.rayTest(Vector3f(8f, 0f, 0f), Vector3f(12f, 0f, 0f), PAWN).size)
+    }
+
+    @Test
     fun `范围查询只在所选组完整覆盖且没有重叠时判空`() = withSnapshot { snapshot ->
         val near = AABB(0.5, -1.0, -1.0, 1.0, 1.0, 1.0)
         snapshot.setQueryIndexMode(PAWN, QueryIndexMode.NONE)

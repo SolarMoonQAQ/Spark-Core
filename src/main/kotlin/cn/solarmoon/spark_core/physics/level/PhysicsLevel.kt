@@ -11,6 +11,7 @@ import cn.solarmoon.spark_core.physics.terrain.FluidSample
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
 import cn.solarmoon.spark_core.util.*
+import com.jme3.bullet.CollisionSpace
 import com.jme3.bullet.PhysicsSpace
 import com.jme3.bullet.PhysicsTickListener
 import com.jme3.bullet.collision.PhysicsCollisionObject
@@ -27,8 +28,8 @@ import net.minecraft.world.phys.AABB
 import net.neoforged.neoforge.common.NeoForge
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 
@@ -96,9 +97,11 @@ abstract class PhysicsLevel(
     var targetStepTime = 0L
 
     // 协程配置（restart 时会重建，故为可空 var）
-    private var dispatcher: CoroutineDispatcher? = null
-    private var dispatcherExecutor: ExecutorService? = null
-    private var scope: CoroutineScope? = null
+    private var dispatcher: ExecutorCoroutineDispatcher? = null
+    private var physicsJob: Job? = null
+    private val restartRequested = AtomicBoolean(false)
+    @Volatile
+    private var runtimeReady = false
 
     // 状态管理
     private val stateFlow = MutableStateFlow(PhysicsLevelState.IDLE)
@@ -112,6 +115,12 @@ abstract class PhysicsLevel(
     private val stepCompletedChannel = Channel<Unit>(Channel.CONFLATED)
 
     // 运行时数据
+    private var snapshot: WorldSnapshot? = null
+
+    /** 由维度主线程创建和更新，实时物理线程重启时保留同一实例。 */
+    val worldSnapshot: WorldSnapshot
+        get() = checkNotNull(snapshot) { "物理快照世界未启动或已关闭" }
+
     lateinit var world: PhysicsWorld
         private set
     val hostManager = ConcurrentHashMap<PhysicsHost, MutableMap<String, PhysicsCollisionObject>>()
@@ -186,9 +195,12 @@ abstract class PhysicsLevel(
         stateFlow.value = PhysicsLevelState.RUNNING
         try {
             runStepRound(fixedStep, ticker)
+            crashCount.set(0)
+        } catch (error: Throwable) {
+            // 在发布 IDLE 之前禁止下一次快照同步，不让主线程读到异常退出的实时世界。
+            if (!singleThreadMode) runtimeReady = false
+            throw error
         } finally {
-            // 异常也必须回到 IDLE：否则 requestStep() 永远落进"仍在运行"分支，
-            // 物理静默停摆且一条日志都不会有。
             stateFlow.value = PhysicsLevelState.IDLE
         }
     }
@@ -266,7 +278,13 @@ abstract class PhysicsLevel(
      * 不必从位姿是否变化反推。
      */
     fun requestStep() {
-        if (!::world.isInitialized) return
+        if (restartRequested.getAndSet(false)) {
+            stopRuntime()
+            worldSnapshot.reset()
+            startRuntime()
+            return
+        }
+        if (!runtimeReady) return
         // 冷却在两条路径上都衰减：连续掉步期间若只让失败分支衰减，恢复后会把积攒的间隔一次刷完
         if (overloadWarnCooldown > 0) overloadWarnCooldown--
         // 物理线程仍在跑：本轮请求整段丢弃——快照同步、dynamicRepeat 次步进与地形更新都不执行。
@@ -291,6 +309,7 @@ abstract class PhysicsLevel(
             }
             return
         }
+        if (!runtimeReady) return // 物理线程可能刚在上面的状态检查前异常退出。
         consecutiveSkips = 0
         // 上一轮跑完了但很慢：与降频判据用同一把尺子（smoothedStepTime 对 TICK_BUDGET_NS），
         // 而不是另一套硬编码阈值，否则告警会比降频晚一档、且随单轮抖动
@@ -311,10 +330,10 @@ abstract class PhysicsLevel(
         entities = requestEntities()
         // 更新世界刚体状态快照
         // 1️⃣ 结构同步（极少发生）
-        world.worldSnapshot.syncStructure()
+        worldSnapshot.syncStructure()
         // 2️⃣ transform 同步（每 tick）
-        world.worldSnapshot.syncTransform()
-        world.worldSnapshot.update(1f / tps, 0, false, false, false, false) // 保持AABB更新，快照不需要回调，关闭以节约性能
+        worldSnapshot.syncTransform()
+        worldSnapshot.update(1f / tps, 0, false, false, false, false) // 在发布前刷新 Bullet 的 AABB，关闭接触回调
         // 快照刷新完成：广播就绪事件。爆炸等主线程订阅者据此按"一次事件一步"推进。
         // 此处位于本方法提前返回分支之后、物理线程唤醒之前，因此只在快照确实刷新时触发。
         NeoForge.EVENT_BUS.post(PhysicsSnapshotReadyEvent(this, tickCount.toLong()))
@@ -360,18 +379,31 @@ abstract class PhysicsLevel(
             // ★ 单线程模式：直接同步执行 stepPhysics，跳过协程路径
             stepPhysics()
         } else {
-            // 多线程模式：发送物理步进请求（异步）
-            scope?.launch {
-                physicsTickChannel.send(Unit)
-            }
+            // 发请求前即视为占用，避免下一 tick 在工作线程尚未取走请求时再次同步快照。
+            stateFlow.value = PhysicsLevelState.RUNNING
+            physicsTickChannel.trySend(Unit).getOrThrow()
         }
     }
 
     /**
-     * 启动物理系统并初始化。
-     * 多线程模式下创建独立协程执行物理循环，单线程模式下同步初始化（不创建协程）。
+     * 在 Minecraft 维度主线程创建快照并启动物理系统。
+     *
+     * @param onInitialized 实时世界初始化后的回调；多线程模式在物理线程执行，首次快照刷新前完成
      */
     fun start(onInitialized: (() -> Unit)? = null) {
+        check(snapshot == null) { "物理系统已经启动" }
+        // 构造 Bullet 空间会改写当前线程的默认空间；快照只应通过显式引用查询。
+        val previousSpace = CollisionSpace.getCollisionSpace()
+        snapshot = try {
+            WorldSnapshot()
+        } finally {
+            CollisionSpace.setLocalThreadPhysicsSpace(previousSpace)
+        }
+        crashCount.set(0)
+        startRuntime(onInitialized)
+    }
+
+    private fun startRuntime(onInitialized: (() -> Unit)? = null) {
         PhysicsRigidBody.logger2.setLevel(java.util.logging.Level.WARNING) // 防止创建log刷屏
         New6Dof.logger2.setLevel(java.util.logging.Level.WARNING)
         SparkCore.LOGGER.info(
@@ -385,71 +417,60 @@ abstract class PhysicsLevel(
             singleThreadMode
         )
 
-        if (singleThreadMode) {
-            // ★ 单线程模式：同步初始化，不创建协程
+        fun initialize() {
             world = PhysicsWorld(this@PhysicsLevel)
             terrainManager = PhysicsChunkManager(this@PhysicsLevel)
             blockShapeManager = BlockShapeManager(this@PhysicsLevel)
             onInitialized?.invoke()
+            runtimeReady = true
+        }
+
+        if (singleThreadMode) {
+            initialize()
         } else {
-            // 多线程模式：重建协程基础设施（restart 后旧 dispatcher/scope 已关闭），协程内初始化 + 启动 run() 循环
-            dispatcher = Executors.newSingleThreadExecutor { runnable ->
+            val executor = Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, name).apply {
                     isDaemon = true
                 }
             }.asCoroutineDispatcher()
-            scope = CoroutineScope(
-                dispatcher!! + CoroutineName(name) + SupervisorJob() + CoroutineExceptionHandler(::handleException)
-            )
-            scope!!.launch {
-                world = PhysicsWorld(this@PhysicsLevel)
-                terrainManager = PhysicsChunkManager(this@PhysicsLevel)
-                blockShapeManager = BlockShapeManager(this@PhysicsLevel)
-
-                // 初始化完成，执行回调
-                onInitialized?.invoke()
-
+            dispatcher = executor
+            physicsJob = CoroutineScope(executor + CoroutineName(name) + CoroutineExceptionHandler(::handleException)).launch {
+                initialize()
                 run()
             }
         }
     }
 
     /**
-     * 关闭物理线程并清理资源。
-     * 多线程模式使用 runBlocking 等待协程内清理完成，
-     * 单线程模式直接同步清理，避免不必要的 runBlocking 阻塞主线程。
+     * 在 Minecraft 维度主线程关闭物理系统，并清理快照空间。
      */
     override fun close() {
-        if (singleThreadMode) {
-            // ★ 单线程模式：直接同步清理，无需协程上下文
-            if (::terrainManager.isInitialized) terrainManager.destroy()
-            if (::blockShapeManager.isInitialized) {
-                blockShapeManager.SHAPE_CACHE.clear()
-            }
-            if (::world.isInitialized) world.destroy()
-            hostManager.clear()
-        } else {
-            // 多线程模式：协程内清理
-            runBlocking {
-                if (::terrainManager.isInitialized) terrainManager.destroy()
-                if (::blockShapeManager.isInitialized) {
-                    blockShapeManager.SHAPE_CACHE.clear()
-                }
-                if (::world.isInitialized) world.destroy()
-                hostManager.clear()
-                scope?.cancel("物理线程已关闭")
-                scope = null
-                dispatcherExecutor?.shutdown()
-                dispatcherExecutor = null
-                dispatcher = null
-            }
-        }
+        val closingSnapshot = snapshot ?: return
+        stopRuntime()
+        restartRequested.set(false)
+        closingSnapshot.destroy()
+        snapshot = null
+    }
+
+    private fun stopRuntime() {
+        // 先等最后一个 native 步进返回，再移除刚体和地形；不能只取消协程后立即清理。
+        physicsJob?.let { job -> runBlocking { job.cancelAndJoin() } }
+        physicsJob = null
+        dispatcher?.close()
+        dispatcher = null
+        runtimeReady = false
+        physicsTickChannel.tryReceive() // 丢弃旧循环未消费的请求，不能给新世界多跑一步。
+        stateFlow.value = PhysicsLevelState.IDLE
+
+        if (::terrainManager.isInitialized) terrainManager.destroy()
+        if (::blockShapeManager.isInitialized) blockShapeManager.SHAPE_CACHE.clear()
+        if (::world.isInitialized) world.destroy()
+        hostManager.clear()
     }
 
     /**
-     * 重启并刷新线程。
-     * 单线程模式下不支持自动重启（无协程故 handleException 永不触发），
-     * 若被直接调用则记录警告并跳过。
+     * 请求在下一个 Minecraft 维度 tick 重启实时物理线程，保留快照空间。
+     * 可从物理线程调用；单线程模式不支持重启。
      */
     fun restart() {
         if (singleThreadMode) {
@@ -459,9 +480,7 @@ abstract class PhysicsLevel(
             )
             return
         }
-        close()
-        start()
-        crashCount.set(0)
+        restartRequested.set(true)
     }
 
     override fun prePhysicsTick(space: PhysicsSpace, timeStep: Float) {
@@ -488,9 +507,10 @@ abstract class PhysicsLevel(
     }
 
     /**
-     * 异常处理
+     * 物理循环异常时停止同步，通知主线程决定是否重启。
      */
-    protected fun handleException(context: CoroutineContext, exception: Throwable) {
+    protected fun handleException(@Suppress("UNUSED_PARAMETER") context: CoroutineContext, exception: Throwable) {
+        runtimeReady = false
         SparkCore.LOGGER.error("物理线程崩溃！尝试重启...", exception)
         if (crashCount.incrementAndGet() < 3) {
             restart()

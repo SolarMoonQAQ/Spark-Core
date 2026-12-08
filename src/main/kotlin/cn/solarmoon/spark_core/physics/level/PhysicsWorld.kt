@@ -24,9 +24,9 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
     BroadphaseType.DBVT, NativeLibrary.countThreads(), CollisionConfiguration(8192, 1)
 ) {
 
-    val worldSnapshot: WorldSnapshot by lazy {
-        WorldSnapshot(this)
-    }
+    /** 使用所属维度主线程创建的快照；读取属性不会初始化空间。 */
+    val worldSnapshot: WorldSnapshot
+        get() = level.worldSnapshot
 
     init {
         setGravity(Vector3f(0f, -9.81f, 0f))

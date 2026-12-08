@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * 只读物理快照世界。
  *
- * 用于主线程进行 rayTest / sweepTest / contactTest。
+ * 由维度主线程创建、更新、销毁并执行 rayTest / sweepTest / contactTest。
  * 成员仅由 [syncStructure] 同步；调用方不得使用继承的增删接口直接改动快照。
  * `contactTest` 的查询对象无需加入快照。
  *
@@ -65,9 +65,15 @@ class WorldSnapshot internal constructor() : PhysicsSpace(
     fun canSkip(bounds: AABB, includeGroups: Int): Boolean = queryBroadphase.canSkip(bounds, includeGroups)
 
     override fun destroy() {
+        reset()
+    }
+
+    /** 实时世界停止后由主线程清空代理和索引数据，保留空间及已配置的碰撞组。 */
+    internal fun reset() {
         queryBroadphase.clear()
         snapshotMap.clear()
         trackedBodies.clear()
+        structureDirty = false
         super.destroy()
     }
 
