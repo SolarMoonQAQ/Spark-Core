@@ -19,9 +19,9 @@ class FlipbookUvTest {
     private static final float STEP_X = -8f, STEP_Y = 0f;
 
     private static float[] uv(int frame) {
-        float[] out = new float[4];
-        ParticleComponentRuntimes.flipbookUv(out, BASE_U, BASE_V, SIZE_X, SIZE_Y, STEP_X, STEP_Y, frame, TEX, TEX);
-        return out;
+        ParticleArray buf = new ParticleArray(1);
+        ParticleComponentRuntimes.flipbookUv(buf, buf.allocate(), BASE_U, BASE_V, SIZE_X, SIZE_Y, STEP_X, STEP_Y, frame, TEX, TEX);
+        return new float[]{buf.getU0(0), buf.getV0(0), buf.getU1(0), buf.getV1(0)};
     }
 
     @Test
@@ -44,8 +44,9 @@ class FlipbookUvTest {
 
     @Test
     void zeroTextureSizeDoesNotProduceNonFiniteUv() {
-        float[] out = new float[4];
-        ParticleComponentRuntimes.flipbookUv(out, 1f, 2f, 3f, 4f, 0f, 0f, 0, 0f, -128f);
+        ParticleArray buf = new ParticleArray(1);
+        ParticleComponentRuntimes.flipbookUv(buf, buf.allocate(), 1f, 2f, 3f, 4f, 0f, 0f, 0, 0f, -128f);
+        float[] out = {buf.getU0(0), buf.getV0(0), buf.getU1(0), buf.getV1(0)};
         for (float value : out) assertTrue(Float.isFinite(value), "纹理尺寸非法时 UV 必须是有限值");
         assertEquals(1f, out[0], 1e-6f);
         assertEquals(2f, out[1], 1e-6f);

@@ -92,107 +92,71 @@ public class ParticleComponentRuntimes {
 
     // ==================== 发射器生命周期组件 ====================
 
-    /**
-     * EmitterLifetimeOnce: 单次发射——在 activeTime 秒后标记发射器过期。
-     * activeTime 为 Molang 表达式，每 tick 求值以支持动态变量引用。
-     */
+    // 单次时长和事件仅由实例的生命周期管线处理，不在共享组件中重复计时。
     public static IEmitterComponent createLifetimeOnce(EmitterLifetimeOnce def, ParticleMolangEnvironment molang) {
-        // 预编译 activeTime 表达式
-        MolangExpression activeTimeExpr = compileIfNotEmpty(def.getActiveTime(), molang);
-
-        return new IEmitterComponent() {
-            private float elapsed = 0;
-
-            @Override
-            public void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang) {
-                elapsed += tickDt;
-            }
-
-            /**
-             * 查询是否已超过 activeTime。
-             * 由发射器引擎在 checkEmitterLifetime 中调用。
-             */
-            public boolean isExpired() {
-                if (activeTimeExpr != null) {
-                    return elapsed >= (float) molang.evaluate(activeTimeExpr);
-                }
-                return false;
-            }
-        };
+        return def.createRuntime();
     }
 
-    /**
-     * EmitterLifetimeLooping: 循环发射——activeTime / sleepTime 交替循环。
-     * activeTime / sleepTime 为 Molang 表达式，每 tick 求值以支持动态变量引用。
-     */
-    public static IEmitterComponent createLifetimeLooping(EmitterLifetimeLooping def, ParticleMolangEnvironment molang) {
-        MolangExpression activeTimeExpr = compileIfNotEmpty(def.getActiveTime(), molang);
-        MolangExpression sleepTimeExpr = compileIfNotEmpty(def.getSleepTime(), molang);
-
-        return new IEmitterComponent() {
-            private float phaseTimer = 0;
-            private boolean inActivePhase = true;
-
-            @Override
-            public void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang) {
-                float activeTime = activeTimeExpr != null ? (float) molang.evaluate(activeTimeExpr) : 10f;
-                float sleepTime = sleepTimeExpr != null ? (float) molang.evaluate(sleepTimeExpr) : 0f;
-
-                phaseTimer += tickDt;
-                if (inActivePhase) {
-                    if (phaseTimer >= activeTime) {
-                        inActivePhase = false;
-                        phaseTimer = 0;
-                    }
-                } else {
-                    if (phaseTimer >= sleepTime) {
-                        inActivePhase = true;
-                        phaseTimer = 0;
-                    }
-                }
-            }
-
-            public boolean isInActivePhase() { return inActivePhase; }
-        };
-    }
-
-    /**
-     * EmitterLifetimeExpression: 通过 Molang 表达式控制激活/过期。
-     */
-    public static IEmitterComponent createLifetimeExpression(EmitterLifetimeExpression def, ParticleMolangEnvironment molang) {
-        return new IEmitterComponent() {
-            private final MolangExpression activationExpr = compileIfNotEmpty(def.getActivationExpression(), molang);
-            private final MolangExpression expirationExpr = compileIfNotEmpty(def.getExpirationExpression(), molang);
-            private boolean hasActivated = false;
-
-            @Override
-            public void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang) {
-                if (!hasActivated && activationExpr != null) {
-                    hasActivated = molang.evaluate(activationExpr) > 0;
-                }
-                // 发射器引擎检查 hasActivated / expirationExpr 决定是否过期
-            }
-        };
-    }
-
-    /**
-     * EmitterLifetimeEvents: 在特定时间点触发发射器事件。
-     * 由发射器引擎在 timeline 时间点调用事件执行器。
-     */
     public static IEmitterComponent createLifetimeEvents(EmitterLifetimeEvents def) {
-        return new IEmitterComponent() {
-            private float elapsed = 0;
-            private boolean creationFired = false;
-            private final java.util.HashSet<Float> firedTimeline = new java.util.HashSet<>();
-            private final java.util.HashSet<Float> firedTravelDistance = new java.util.HashSet<>();
+        return def.createRuntime();
+    }
 
-            @Override
-            public void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang) {
-                elapsed += tickDt;
-                // 发射器引擎检查 firedTimeline 等触发事件
-                // 实际事件执行在 EventExecutor 中完成
+    public static IEmitterComponent createLifetimeLooping(EmitterLifetimeLooping def, ParticleMolangEnvironment molang) {
+        return new Loop(molang.compile(def.getActiveTime()), molang.compile(def.getSleepTime()));
+    }
+
+    /** 只在每个周期开始时采样一次时长。各实例独立推进相位，共享表达式。 */
+    public static final class Loop implements IEmitterComponent {
+        private final MolangExpression activeExpr, sleepExpr;
+        private float activeTime, sleepTime, elapsed;
+        private boolean sleeping, restarted;
+
+        private Loop(MolangExpression activeExpr, MolangExpression sleepExpr) {
+            this.activeExpr = activeExpr;
+            this.sleepExpr = sleepExpr;
+        }
+
+        @Override public IEmitterComponent forInstance() { return new Loop(activeExpr, sleepExpr); }
+        @Override public boolean isInActivePhase() { return !sleeping; }
+        public float activeTime() { return activeTime; }
+        public boolean restarted() { return restarted; }
+
+        public void beginCycle(ParticleMolangEnvironment molang) {
+            activeTime = (float) molang.evaluate(activeExpr);
+            sleepTime = (float) molang.evaluate(sleepExpr);
+            elapsed = 0;
+            sleeping = false;
+        }
+
+        @Override public void tick(ParticleArray buf, float dt, ParticleMolangEnvironment molang) {
+            // 按 tick 起点选择相位，零休眠时同一 tick 直接开启下一轮。
+            restarted = false;
+            if (!sleeping && elapsed >= activeTime) {
+                sleeping = true;
+                elapsed = 0;
             }
-        };
+            if (sleeping && elapsed >= sleepTime) {
+                beginCycle(molang);
+                restarted = true;
+            }
+            elapsed += dt;
+        }
+    }
+
+    public static IEmitterComponent createLifetimeExpression(EmitterLifetimeExpression def, ParticleMolangEnvironment molang) {
+        return new Activation(compileIfNotEmpty(def.getActivationExpression(), molang));
+    }
+
+    private static final class Activation implements IEmitterComponent {
+        private final MolangExpression expression;
+        private boolean active;
+
+        private Activation(MolangExpression expression) { this.expression = expression; }
+        @Override public IEmitterComponent forInstance() { return new Activation(expression); }
+        @Override public boolean isInActivePhase() { return active; }
+        @Override public void tick(ParticleArray buf, float dt, ParticleMolangEnvironment molang) {
+            active = expression == null || molang.evaluate(expression) != 0;
+        }
     }
 
     /**
@@ -201,16 +165,16 @@ public class ParticleComponentRuntimes {
      */
     public static IEmitterComponent createEmitterInit(EmitterInitialization def, ParticleMolangEnvironment molang) {
         return new IEmitterComponent() {
-            private boolean hasExecutedCreation = false;
             private final MolangExpression creationExpr = compileIfNotEmpty(def.getCreationExpression(), molang);
             private final MolangExpression perUpdateExpr = compileIfNotEmpty(def.getPerUpdateExpression(), molang);
 
             @Override
+            public void onCreate(ParticleMolangEnvironment molang) {
+                if (creationExpr != null) molang.evaluate(creationExpr);
+            }
+
+            @Override
             public void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang) {
-                if (!hasExecutedCreation) {
-                    if (creationExpr != null) molang.evaluate(creationExpr);
-                    hasExecutedCreation = true;
-                }
                 if (perUpdateExpr != null) molang.evaluate(perUpdateExpr);
             }
         };
@@ -540,8 +504,24 @@ public class ParticleComponentRuntimes {
         return new IParticleComponent() {
             private final MolangExpression sizeW = molang.compile(def.getSize()[0]);
             private final MolangExpression sizeH = molang.compile(def.getSize()[1]);
+            private final boolean oriented = switch (def.getFaceCameraMode()) {
+                case "direction_x", "direction_y", "direction_z", "lookat_direction" -> true;
+                default -> false;
+            };
+            private final String[] custom = def.getDirection().custom();
+            private final MolangExpression dx = custom == null ? null : molang.compile(custom[0]);
+            private final MolangExpression dy = custom == null ? null : molang.compile(custom[1]);
+            private final MolangExpression dz = custom == null ? null : molang.compile(custom[2]);
+            private final float threshold = def.getDirection().minSpeedThreshold();
             private final boolean hasUv = def.getUv() != null;
             private final boolean hasFlipbook = def.getFlipbook() != null;
+
+            private final ParticleAppearanceBillboard.UV.Pixels pixels = hasUv && !hasFlipbook
+                    ? def.getUv().dynamicPixels() : null;
+            private final MolangExpression u = pixels == null ? null : molang.compile(pixels.u());
+            private final MolangExpression v = pixels == null ? null : molang.compile(pixels.v());
+            private final MolangExpression du = pixels == null ? null : molang.compile(pixels.width());
+            private final MolangExpression dv = pixels == null ? null : molang.compile(pixels.height());
 
             // Flipbook MoLang 表达式（仅在 hasFlipbook 时使用）
             private final MolangExpression fbBaseU = hasFlipbook ? molang.compile(def.getFlipbook().getBaseU()) : null;
@@ -552,8 +532,6 @@ public class ParticleComponentRuntimes {
             private final MolangExpression fbStepY = hasFlipbook ? molang.compile(def.getFlipbook().getStepY()) : null;
             private final MolangExpression fbFps = hasFlipbook ? molang.compile(def.getFlipbook().getFps()) : null;
             private final MolangExpression fbMaxFrame = hasFlipbook ? molang.compile(def.getFlipbook().getMaxFrame()) : null;
-            /** 翻页书 UV 复用的 4 元素暂存器（零分配） */
-            private final float[] fbUvScratch = new float[4];
 
             @Override
             public void onApply(ParticleArray buf, int index, ParticleMolangEnvironment molang) {
@@ -563,7 +541,7 @@ public class ParticleComponentRuntimes {
                 buf.setWidth(index, (float) molang.evaluate(sizeW) * sizeScale);
                 buf.setHeight(index, (float) molang.evaluate(sizeH) * sizeScale);
 
-                if (hasUv) {
+                if (hasUv && pixels == null && !hasFlipbook) {
                     var uv = def.getUv();
                     // UV 已在反序列化时归一化到 [0,1]，直接使用
                     buf.setUV(index, uv.getU0(), uv.getV0(), uv.getU1(), uv.getV1());
@@ -578,7 +556,25 @@ public class ParticleComponentRuntimes {
                 buf.setWidth(index, (float) molang.evaluate(sizeW) * sizeScale);
                 buf.setHeight(index, (float) molang.evaluate(sizeH) * sizeScale);
 
-                if (hasFlipbook) {
+                if (oriented) {
+                    if (custom != null) {
+                        buf.setDirection(index, (float) molang.evaluate(dx), (float) molang.evaluate(dy),
+                                (float) molang.evaluate(dz));
+                    } else {
+                        float x = buf.getVelX(index), y = buf.getVelY(index), z = buf.getVelZ(index);
+                        if (x * x + y * y + z * z > threshold * threshold) buf.setDirection(index, x, y, z);
+                    }
+                }
+
+                // 出生当帧也会进入 tick，此时 particle_lifetime 已绑定到实际寿命。
+                if (pixels != null) {
+                    float x = (float) molang.evaluate(u);
+                    float y = (float) molang.evaluate(v);
+                    float w = (float) molang.evaluate(du);
+                    float h = (float) molang.evaluate(dv);
+                    buf.setUV(index, x / pixels.texW(), y / pixels.texH(),
+                            (x + w) / pixels.texW(), (y + h) / pixels.texH());
+                } else if (hasFlipbook) {
                     float age = buf.getAge(index);
                     float maxLife = buf.getMaxLifetime(index);
 
@@ -597,9 +593,8 @@ public class ParticleComponentRuntimes {
                             def.getFlipbook().isStretchToLifetime(), def.getFlipbook().isLoop());
 
                     // 像素坐标 → 归一化 UV（与静态 uv/uv_size 同一口径）
-                    flipbookUv(fbUvScratch, baseU, baseV, sizeX, sizeY, stepX, stepY, frame,
+                    flipbookUv(buf, index, baseU, baseV, sizeX, sizeY, stepX, stepY, frame,
                             def.getFlipbook().getTextureWidth(), def.getFlipbook().getTextureHeight());
-                    buf.setUV(index, fbUvScratch[0], fbUvScratch[1], fbUvScratch[2], fbUvScratch[3]);
                 }
             }
         };
@@ -630,21 +625,18 @@ public class ParticleComponentRuntimes {
     }
 
     /**
-     * 把翻页书帧的 UV 写入 {@code out}（长度 ≥ 4，顺序 u0/v0/u1/u2），归一化到 [0,1]。
+     * 把翻页书帧的归一化 UV 直接写入粒子槽位，不在共享的运行时组件中保留暂存数组。
      * <p>
      * 翻页书的 UV 三元组与同组件的 {@code uv}/{@code uv_size} 一样是**像素**坐标，必须按纹理尺寸归一化
      * —— 直接写像素值会让 UV 落在 [0,1] 之外。包级可见以便单测。
      */
-    static void flipbookUv(float[] out, float baseU, float baseV, float sizeX, float sizeY,
+    static void flipbookUv(ParticleArray buf, int index, float baseU, float baseV, float sizeX, float sizeY,
                            float stepX, float stepY, int frame, float texW, float texH) {
         if (!(texW > 0f)) texW = 1f;
         if (!(texH > 0f)) texH = 1f;
         float u = (baseU + stepX * frame) / texW;
         float v = (baseV + stepY * frame) / texH;
-        out[0] = u;
-        out[1] = v;
-        out[2] = u + sizeX / texW;
-        out[3] = v + sizeY / texH;
+        buf.setUV(index, u, v, u + sizeX / texW, v + sizeY / texH);
     }
 
     /**

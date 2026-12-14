@@ -45,6 +45,7 @@ public class ParticleRenderer {
         BillboardMode mode = emitter.getDefinition().getParticlePreset().getFaceCameraMode();
 
         RenderType renderType = ParticleRenderType.fromMaterial(material, texture);
+        boolean blended = "particles_blend".equals(material);
         VertexConsumer vc = buffer.getBuffer(renderType);
 
         // Local space 模式：粒子坐标相对于 emitter，先通过变换矩阵偏移 PoseStack
@@ -60,6 +61,9 @@ public class ParticleRenderer {
 
         for (int i = 0; i < count; i++) {
             if (!buf.isAlive(i)) continue;
+            // 顶点 Alpha 量化为 0 后仍可能写深度，跳过完全淡出的半透明粒子。
+            float alpha = buf.getA(i);
+            if (blended && alpha < 1.0f / 255.0f) continue;
 
             // lerp 插值位置（世界坐标或发射器局部坐标）
             float rx = buf.getRenderX(i, partialTick);
@@ -79,9 +83,9 @@ public class ParticleRenderer {
             BillboardHelper.renderBillboard(vc, pose, viewPose, camera,
                     buf.getRenderWidth(i, partialTick), buf.getRenderHeight(i, partialTick),
                     buf.getU0(i), buf.getV0(i), buf.getU1(i), buf.getV1(i),
-                    buf.getR(i), buf.getG(i), buf.getB(i), buf.getA(i),
+                    buf.getR(i), buf.getG(i), buf.getB(i), alpha,
                     buf.getRot(i), mode,
-                    buf.getVelX(i), buf.getVelY(i), buf.getVelZ(i),
+                    buf.getDirX(i), buf.getDirY(i), buf.getDirZ(i),
                     worldPos.x, worldPos.y, worldPos.z,
                     light);
 

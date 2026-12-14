@@ -3,18 +3,21 @@ package cn.solarmoon.spark_core.particle.common;
 import cn.solarmoon.spark_core.particle.client.ParticleEffectDeserializer;
 import cn.solarmoon.spark_core.particle.client.ParticleEmitterManager;
 import cn.solarmoon.spark_core.particle.common.data.ParticleEffectDefinition;
+import cn.solarmoon.spark_core.particle.common.data.event.EventNode;
 import com.google.gson.JsonParser;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 发射器收尾的两条路：停喷（{@link ParticleEmitterInstance#stopEmitting()}）只断新粒子的出生，
+ * 发射器收尾的两条路：自然到期或停喷（{@link ParticleEmitterInstance#stopEmitting()}）只断新粒子的出生，
  * 销毁（{@link ParticleEmitterManager#destroyEmitter(UUID)}）连在场粒子一起清掉。
  * <p>
  * 所有用例都跑真实的反序列化与 tick 管线，只关掉方块碰撞（构造器里 {@code setCollisionEnabled(false)}），
@@ -30,30 +33,24 @@ class ParticleEmitterLifecycleTest {
             "minecraft:particle_appearance_billboard": { "size": [0.1, 0.1] }
             """;
 
-    /**
-     * 造一个稳态发射器定义。
-     *
-     * @param id           定义 id
-     * @param activeTime   发射器寿命（秒）；取大值用来证明回收由排空而非 {@code active_time} 触发
-     * @param maxParticles 同时存活的粒子上限
-     */
-    private static ParticleEffectDefinition steady(String id, float activeTime, int maxParticles) {
+    private static ParticleEmitterInstance newEmitter(float activeTime) {
+        return newEmitter("\"minecraft:emitter_lifetime_once\": { \"active_time\": " + activeTime + " }");
+    }
+
+    private static ParticleEmitterInstance newEmitter(String lifetimeComponent) {
         String json = """
                 { "particle_effect": {
-                    "description": { "identifier": "%s" },
+                    "description": { "identifier": "test:emitter_lifetime" },
                     "components": {
-                        "minecraft:emitter_rate_steady": { "spawn_rate": 100, "max_particles": %d },
-                        "minecraft:emitter_lifetime_once": { "active_time": %s },
+                        "minecraft:emitter_rate_steady": { "spawn_rate": 100, "max_particles": 128 },
+                        %s,
                         %s
                     }
                 } }
-                """.formatted(id, maxParticles, activeTime, LIFETIME);
-        return ParticleEffectDeserializer.deserialize(ResourceLocation.parse(id), JsonParser.parseString(json));
-    }
-
-    private static ParticleEmitterInstance newEmitter(float activeTime) {
-        ParticleEmitterInstance emitter = new ParticleEmitterInstance(
-                steady("test:soft_stop", activeTime, 128), null);
+                """.formatted(lifetimeComponent, LIFETIME);
+        ParticleEffectDefinition definition = ParticleEffectDeserializer.deserialize(
+                ResourceLocation.parse("test:emitter_lifetime"), JsonParser.parseString(json));
+        ParticleEmitterInstance emitter = new ParticleEmitterInstance(definition, null);
         // 单位测试没有世界，关掉扫掠后位移走纯积分分支
         emitter.setCollisionEnabled(false);
         return emitter;
@@ -61,6 +58,117 @@ class ParticleEmitterLifecycleTest {
 
     private static int live(ParticleEmitterInstance emitter) {
         return emitter.getDoubleBuffer().getActiveCount();
+    }
+
+    @Test
+    void activeTimeStopsEmissionButManagerKeepsLiveParticles() {
+        ParticleEmitterManager manager = ParticleEmitterManager.getInstance();
+        manager.clear();
+        try {
+            ParticleEmitterInstance emitter = newEmitter(2 * DT);
+            UUID id = manager.add(emitter);
+            manager.tick(null, DT);
+            manager.tick(null, DT);
+            assertFalse(emitter.isEmitting());
+            assertEquals(10, live(emitter));
+            assertSame(emitter, manager.getEmitter(id));
+            assertTrue(manager.getActiveEmitters().contains(emitter));
+
+            manager.tick(null, DT);
+            assertEquals(10, live(emitter), "到期后不再出生粒子");
+            // 每个 tick 先检查粒子寿命，再推进年龄。第 11 tick 开始时第一批已满 0.5 秒。
+            for (int i = 0; i < 8; i++) manager.tick(null, DT);
+            assertEquals(5, live(emitter), "第 11 tick 只有第一批粒子到期");
+            assertSame(emitter, manager.getEmitter(id));
+            manager.tick(null, DT);
+            assertEquals(0, live(emitter));
+            assertNull(manager.getEmitter(id), "最后一批粒子到期时回收实例");
+        } finally {
+            manager.clear();
+        }
+    }
+
+    @Test
+    void expirationExpressionStopsEmissionAndDrains() {
+        ParticleEmitterInstance emitter = newEmitter("""
+                "minecraft:emitter_lifetime_expression": { "expiration_expression": "1" }
+                """);
+        emitter.tick(null, DT);
+        assertFalse(emitter.isEmitting());
+        assertTrue(emitter.isActive());
+        emitter.tick(null, DT);
+        assertEquals(5, live(emitter));
+        for (int i = 0; i < 9; i++) emitter.tick(null, DT);
+        assertTrue(emitter.isExpired());
+        assertEquals(0, live(emitter));
+    }
+
+    @Test
+    void emitterExpirationFiresOnceBeforeParticleEventsFinish() {
+        ParticleEmitterInstance emitter = newEmitter("""
+                "minecraft:emitter_lifetime_once": { "active_time": 0.05 },
+                "minecraft:emitter_lifetime_events": {
+                    "expiration_event": "stop", "timeline": { "0.1": "late" }
+                },
+                "minecraft:particle_lifetime_events": { "expiration_event": "end" }
+                """);
+        List<String> fired = new ArrayList<>();
+        for (String name : List.of("stop", "late", "end", "on_expire")) {
+            emitter.getDefinition().getEvents().put(name, List.of(new EventNode.ExpressionEvent(name, ctx -> {
+                fired.add(name);
+                return 0;
+            })));
+        }
+        emitter.tick(null, DT);
+        assertEquals(List.of("stop"), fired);
+        assertEquals(5, live(emitter));
+        for (int i = 0; i < 10; i++) emitter.tick(null, DT);
+        assertEquals(List.of("stop", "end", "end", "end", "end", "end"), fired);
+        assertTrue(emitter.isExpired());
+    }
+
+    @Test
+    void legacyParticleExpirationStillFiresWithoutConfiguredEvent() {
+        ParticleEmitterInstance emitter = newEmitter(DT);
+        List<String> fired = new ArrayList<>();
+        emitter.getDefinition().getEvents().put("on_expire", List.of(new EventNode.ExpressionEvent("legacy", ctx -> {
+            fired.add("legacy");
+            return 0;
+        })));
+        for (int i = 0; i < 11; i++) emitter.tick(null, DT);
+        assertEquals(5, fired.size());
+    }
+
+    @Test
+    void loopingEmitterCanWakeAfterSleepingAndDrainAfterManualStop() {
+        ParticleEmitterInstance emitter = newEmitter("""
+                "minecraft:emitter_lifetime_looping": { "active_time": 0.1, "sleep_time": 0.1 }
+                """);
+        emitter.tick(null, DT);
+        emitter.tick(null, DT);
+        assertEquals(10, live(emitter));
+        emitter.tick(null, DT);
+        emitter.tick(null, DT);
+        assertEquals(10, live(emitter));
+        emitter.tick(null, DT);
+        assertEquals(15, live(emitter));
+        emitter.stopEmitting();
+        for (int i = 0; i < 10; i++) emitter.tick(null, DT);
+        assertTrue(emitter.isExpired());
+        assertEquals(0, live(emitter));
+    }
+
+    @Test
+    void manualStopCanDrainPastActiveTime() {
+        ParticleEmitterInstance emitter = newEmitter(2 * DT);
+        emitter.tick(null, DT);
+        emitter.stopEmitting();
+        emitter.tick(null, DT);
+        assertTrue(emitter.isActive());
+        assertEquals(5, live(emitter));
+        for (int i = 0; i < 9; i++) emitter.tick(null, DT);
+        assertTrue(emitter.isExpired());
+        assertEquals(0, live(emitter));
     }
 
     /** 停喷后不再出生新粒子，在场上粒子照常老死，排空那一 tick 实例才被回收 */

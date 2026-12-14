@@ -2,13 +2,11 @@ package cn.solarmoon.spark_core.particle.common;
 
 import cn.solarmoon.spark_core.particle.client.*;
 import cn.solarmoon.spark_core.particle.common.data.ParticleEffectDefinition;
-import cn.solarmoon.spark_core.particle.common.data.IComponentDefinition;
 import cn.solarmoon.spark_core.particle.common.data.IEmitterComponent;
 import cn.solarmoon.spark_core.particle.common.data.IParticleComponent;
 import cn.solarmoon.spark_core.particle.common.data.EmitterPreset;
 import cn.solarmoon.spark_core.particle.common.data.ParticlePreset;
 import cn.solarmoon.spark_core.particle.common.data.component.lifetime.EmitterLifetimeEvents;
-import cn.solarmoon.spark_core.particle.common.data.component.lifetime.EmitterLifetimeLooping;
 import cn.solarmoon.spark_core.particle.common.data.component.lifetime.ParticleLifetimeEvents;
 import cn.solarmoon.spark_core.particle.common.data.component.motion.ParticleMotionCollision;
 import cn.solarmoon.spark_core.particle.common.data.event.EventNode;
@@ -36,9 +34,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * → ⑥ CollisionResolver.move()（唯一的位移积分 + 方块扫掠点）
  * → ⑦ compact() → ⑧ swap()
  * <p>
- * 收尾有两条路：寿命到期（{@code active_time} / {@code expiration_expression}，
- * 实例与在场粒子一起消失），或 {@link #stopEmitting()} 软停（只断新粒子的出生，
- * 在场粒子走完各自的寿命后实例再自行回收）。
+ * 自然到期（{@code active_time} / {@code expiration_expression}）或调用 {@link #stopEmitting()}
+ * 都会停止发射。现有粒子继续更新、渲染，全部消失后实例才会被回收。
+ * 需要连同粒子强制移除时，调用 {@link ParticleEmitterManager#destroyEmitter(UUID)}。
  */
 public class ParticleEmitterInstance {
 
@@ -81,8 +79,8 @@ public class ParticleEmitterInstance {
     private final Level level;
 
     // EmitterLifetimeLooping 相位追踪（用于睡眠/激活循环 + 周期重置）
-    private final boolean hasLooping;
-    private boolean wasInSleepPhase = false;
+    private final ParticleComponentRuntimes.Loop loop;
+    private boolean initialized;
 
     // 运行时组件
     private final IEmitterComponent[] emitterComponents;
@@ -133,29 +131,19 @@ public class ParticleEmitterInstance {
         // 创建运行时组件
         EmitterPreset emitterPreset = definition.getEmitterPreset();
         ParticlePreset particlePreset = definition.getParticlePreset();
-        this.emitterComponents = emitterPreset.getAllComponents();
+        this.emitterComponents = emitterPreset.getAllComponents().clone();
+        ParticleComponentRuntimes.Loop instanceLoop = null;
+        for (int i = 0; i < emitterComponents.length; i++) {
+            emitterComponents[i] = emitterComponents[i].forInstance();
+            if (emitterComponents[i] instanceof ParticleComponentRuntimes.Loop cycle) instanceLoop = cycle;
+        }
+        this.loop = instanceLoop;
         this.particleComponents = particlePreset.getAllComponents();
         this.collisionEvents = particlePreset.getCollisionEvents();
 
         // 收集需要 onApply 的粒子组件
         this.allParticleComponents = Arrays.asList(particleComponents);
 
-        // 检测是否存在 EmitterLifetimeLooping（用于相位追踪和循环重置）
-        boolean foundLooping = false;
-        for (IComponentDefinition def : definition.getEmitterPreset().getDefinitions()) {
-            if (def instanceof EmitterLifetimeLooping) {
-                foundLooping = true;
-                break;
-            }
-        }
-        this.hasLooping = foundLooping;
-
-        // 初始化发射器随机数
-        for (int i = 0; i < 4; i++) {
-            emitterRandoms[i] = random.nextDouble();
-        }
-
-        // 重新生成随机数，与粒子随机数不同
         resetEmitterRandoms();
     }
 
@@ -194,16 +182,35 @@ public class ParticleEmitterInstance {
         // 2. 绑定发射器 Molang 变量
         molang.bindEmitter(emitterAge, emitterLifetime, emitterRandoms);
 
+        if (emitting && !initialized) {
+            initialized = true;
+            for (IEmitterComponent comp : emitterComponents) comp.onCreate(molang);
+            var duration = definition.getEmitterPreset().getActiveTimeExpr();
+            if (loop != null) {
+                loop.beginCycle(molang);
+                emitterLifetime = loop.activeTime();
+            } else if (duration != null) {
+                emitterLifetime = (float) molang.evaluate(duration);
+            }
+            molang.bindEmitter(emitterAge, emitterLifetime, emitterRandoms);
+            eventExecutor.fireEmitterCreationEvents();
+        }
+
         // 3. 曲线求值（发射器级）
         curveEvaluator.evaluateEmitter();
 
-        // 4. Emitter 组件 tick（传入发射器自身的 Molang 环境）
-        for (IEmitterComponent comp : emitterComponents) {
-            comp.tick(buf, tickDt, molang);
+        // 4–5. 停喷后只更新在场粒子，不再推进发射器组件或生成新粒子
+        if (emitting) {
+            for (IEmitterComponent comp : emitterComponents) {
+                comp.tick(buf, tickDt, molang);
+            }
+            if (loop != null && loop.restarted()) {
+                instantFired = false;
+                emitterLifetime = loop.activeTime();
+                molang.bindEmitter(emitterAge, emitterLifetime, emitterRandoms);
+            }
+            if (isInActivePhase()) emitParticles(buf, tickDt);
         }
-
-        // 5. 粒子发射逻辑
-        emitParticles(buf, tickDt);
 
         // 6. 每个粒子更新 + 运动积分 + 过期检查
         updateParticles(buf, tickDt, level);
@@ -220,14 +227,14 @@ public class ParticleEmitterInstance {
         // 9. swap
         doubleBuffer.swap();
 
-        // 10. 触发发射器时间线事件
-        fireEmitterTimeline();
-
-        // 11. 更新发射器年龄
-        emitterAge += tickDt;
-
-        // 12. 检查发射器过期
-        checkEmitterLifetime();
+        // 10–12. 发射器时间线随停喷结束，粒子时间线仍由 updateParticles 推进。
+        if (emitting) {
+            fireEmitterTimeline();
+            emitterAge += tickDt;
+            checkEmitterLifetime();
+        }
+        // 在 swap 后判定，最后一颗粒子死亡的当帧即可回收（包括从未发射过的实例）。
+        expired = !emitting && doubleBuffer.getActiveCount() == 0;
     }
 
     /**
@@ -341,22 +348,11 @@ public class ParticleEmitterInstance {
      * 计算本 tick 应发射的粒子数。
      * <p>
      * 各速率组件的策略:
-     * - 已软停（{@link #stopEmitting()}）: 恒为 0，且不推进 {@code spawnAccumulator}
      * - EmitterRateInstant: 仅首次 tick 发射 numParticles 个
      * - EmitterRateSteady: 基于 spawnRate 累加累积，每次取整
      * - EmitterRateManual: 不自发发射（由外部 trigger 控制）
      */
     private int getSpawnCount(float tickDt) {
-        // 软停后不再出生新粒子（在场粒子继续老化）
-        if (!emitting) {
-            return 0;
-        }
-
-        // EmitterLifetimeLooping 睡眠阶段不发射粒子
-        if (hasLooping && !isInActivePhase()) {
-            return 0;
-        }
-
         EmitterPreset preset = definition.getEmitterPreset();
 
         // EmitterRateInstant：仅首次 tick 发射
@@ -392,17 +388,11 @@ public class ParticleEmitterInstance {
         var maxExpr = preset.getMaxParticlesExpr();
         if (maxExpr != null) {
             float val = (float) molang.evaluate(maxExpr);
-            return Math.max(1, Math.round(val));
+            return Math.clamp(Math.round(val), 1, ParticleArray.MAX_CAPACITY);
         }
 
-        // 无 maxParticles 组件时回退：若为 Instant 则用其 numParticles 作为上限
-        var numExpr = preset.getNumParticlesExpr();
-        if (numExpr != null) {
-            float num = (float) molang.evaluate(numExpr);
-            return Math.max(1, Math.round(num));
-        }
-
-        return 16384;
+        // instant 的 num_particles 是每批数量。循环重启后，前几批可以同时存活。
+        return ParticleArray.MAX_CAPACITY;
     }
 
     private void updateParticles(ParticleArray buf, float tickDt, Level level) {
@@ -483,84 +473,22 @@ public class ParticleEmitterInstance {
         particleTimelineTracker.int2IntEntrySet().removeIf(entry -> !buf.isAlive(entry.getIntKey()));
     }
 
-    /**
-     * 检查发射器是否应标记为过期。
-     * <p>
-     * 已软停的实例先看粒子是否排空；未停的实例按 {@code active_time} /
-     * {@code expiration_expression} 判定。EmitterLifetimeLooping 永不过期，但会在
-     * sleep→active 切换时重置周期状态（instantFired），使下一轮循环可以重新发射粒子。
-     */
+    /** 自然到期只触发一次过期事件并停喷，实例的回收取决于粒子是否排空。 */
     private void checkEmitterLifetime() {
-        // 已软停：在场粒子全部消失（或本就一颗没生过）即回收整个实例。
-        // 这条判断必须先于 Looping 的"永不过期"——循环定义被停时同样要能收尾。
-        if (!emitting) {
-            if (doubleBuffer.getActiveCount() == 0) {
-                expired = true;
-                return;
-            }
-            // 仍在排空：active_time 若存在仍按硬上限执行，防止超长寿命的定义让实例永不回收
-            var capExpr = definition.getEmitterPreset().getActiveTimeExpr();
-            if (capExpr != null && emitterAge >= (float) molang.evaluate(capExpr)) {
-                expired = true;
-            }
-            return;
-        }
-
-        // 检查相位切换并做周期重置
-        if (hasLooping) {
-            boolean currentlySleeping = !isInActivePhase();
-            // sleep → active 切换：重置周期状态，准备新一轮发射
-            if (wasInSleepPhase && !currentlySleeping) {
-                instantFired = false;
-            }
-            wasInSleepPhase = currentlySleeping;
-            return; // Looping 永不过期
-        }
-
+        if (loop != null) return;
         EmitterPreset preset = definition.getEmitterPreset();
-
-        var activeTimeExpr = preset.getActiveTimeExpr();
-        if (activeTimeExpr != null) {
-            float activeTime = (float) molang.evaluate(activeTimeExpr);
-            if (emitterAge >= activeTime) {
-                // 触发发射器过期事件
-                EmitterLifetimeEvents emitterEvents = preset.findLifetimeEvents();
-                if (emitterEvents != null && !emitterEvents.getExpirationEvent().isEmpty()) {
-                    String[] names = emitterEvents.getExpirationEvent().split(",");
-                    for (String name : names) {
-                        String trimmed = name.trim();
-                        if (!trimmed.isEmpty()) {
-                            List<EventNode> nodes = definition.getEvents() != null
-                                    ? definition.getEvents().get(trimmed) : null;
-                            if (nodes != null) eventExecutor.execute(nodes);
-                        }
-                    }
-                }
-                expired = true;
-            }
-            return;
-        }
-
         var expirationExpr = preset.getExpirationExpr();
-        if (expirationExpr != null) {
-            double val = molang.evaluate(expirationExpr);
-            if (val > 0) {
-                // 触发发射器过期事件
-                EmitterLifetimeEvents emitterEvents = preset.findLifetimeEvents();
-                if (emitterEvents != null && !emitterEvents.getExpirationEvent().isEmpty()) {
-                    String[] names = emitterEvents.getExpirationEvent().split(",");
-                    for (String name : names) {
-                        String trimmed = name.trim();
-                        if (!trimmed.isEmpty()) {
-                            List<EventNode> nodes = definition.getEvents() != null
-                                    ? definition.getEvents().get(trimmed) : null;
-                            if (nodes != null) eventExecutor.execute(nodes);
-                        }
-                    }
-                }
-                expired = true;
-            }
+        boolean lifetimeEnded = preset.getActiveTimeExpr() != null
+                ? emitterAge >= emitterLifetime
+                : expirationExpr != null && molang.evaluate(expirationExpr) != 0;
+        if (!lifetimeEnded) return;
+
+        EmitterLifetimeEvents events = preset.findLifetimeEvents();
+        if (events != null && !events.getExpirationEvent().isEmpty()) {
+            eventExecutor.fireEventNames(Arrays.stream(events.getExpirationEvent().split(","))
+                    .map(String::trim).filter(name -> !name.isEmpty()).toList());
         }
+        stopEmitting();
     }
 
     /**
@@ -584,12 +512,13 @@ public class ParticleEmitterInstance {
     /** 是否仍在出生新粒子。 */
     public boolean isEmitting() { return emitting; }
     public float getEmitterAge() { return emitterAge; }
+    public float getEmitterLifetime() { return emitterLifetime; }
 
     /**
      * 停止出生新粒子（软停）。
      * <p>
      * 已在场的粒子照常老化、运动并各自到期，实例在粒子排空后由
-     * {@link #checkEmitterLifetime()} 回收；{@code active_time} 存在时仍是硬上限。
+     * {@link #tick(Level, float)} 回收。手动停喷不会触发自然到期事件。
      * <p>
      * 同时与锚点解绑：锚点在效果停止后通常随即消失或已离开原位，继续轮询既拿不到新位姿，
      * 也会让停在半空的烟带跟着走。解绑后位姿停在最后一次轮询到的值，粒子留在原地散开。

@@ -28,7 +28,7 @@ public abstract class ParticleRenderType extends RenderType {
     private static final Function<ResourceLocation, RenderType> BLENDED_PARTICLE_CACHE =
             Util.memoize(ParticleRenderType::createBlendedParticle);
 
-    /** 半透明烟尘接受世界深度测试，只写颜色；淡出的公告板不成为后处理的实体遮挡面。 */
+    /** 保留半透明混合，同时写入粒子深度，供屏幕空间光照重建位置。 */
     private static RenderType createBlendedParticle(ResourceLocation texture) {
         CompositeState state = CompositeState.builder()
                 .setShaderState(RENDERTYPE_ENTITY_TRANSLUCENT_SHADER)
@@ -37,7 +37,7 @@ public abstract class ParticleRenderType extends RenderType {
                 .setCullState(NO_CULL)
                 .setLightmapState(LIGHTMAP)
                 .setOverlayState(OVERLAY)
-                .setWriteMaskState(COLOR_WRITE)
+                .setWriteMaskState(COLOR_DEPTH_WRITE)
                 .createCompositeState(false);
         return create("particle_blended", DefaultVertexFormat.NEW_ENTITY, VertexFormat.Mode.QUADS,
                 1536, true, true, state);

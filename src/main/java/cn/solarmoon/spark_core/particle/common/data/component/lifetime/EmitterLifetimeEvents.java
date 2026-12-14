@@ -5,7 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 import java.util.Map;
 
 /**
@@ -36,12 +37,20 @@ public class EmitterLifetimeEvents implements IEmitterComponentDefinition {
      * 从 JSON 对象反序列化。
      */
     public static EmitterLifetimeEvents fromJson(JsonObject json) {
-        String creation = json.has("creation_event") ? json.get("creation_event").getAsString() : "";
-        String expiration = json.has("expiration_event") ? json.get("expiration_event").getAsString() : "";
+        String creation = names(json.get("creation_event"));
+        String expiration = names(json.get("expiration_event"));
         Map<Float, String> timeline = parseEventMap(json, "timeline");
         Map<Float, String> travelDist = parseEventMap(json, "travel_distance_events");
         Map<Float, String> loopingTravel = parseEventMap(json, "looping_travel_distance_events");
         return new EmitterLifetimeEvents(creation, expiration, timeline, travelDist, loopingTravel);
+    }
+
+    private static String names(JsonElement value) {
+        if (value == null || value.isJsonNull()) return "";
+        if (!value.isJsonArray()) return value.getAsString();
+        StringJoiner names = new StringJoiner(",");
+        for (JsonElement name : value.getAsJsonArray()) names.add(name.getAsString());
+        return names.toString();
     }
 
     /**
@@ -50,10 +59,10 @@ public class EmitterLifetimeEvents implements IEmitterComponentDefinition {
     private static Map<Float, String> parseEventMap(JsonObject json, String key) {
         if (!json.has(key)) return Collections.emptyMap();
         JsonObject obj = json.getAsJsonObject(key);
-        Map<Float, String> result = new HashMap<>();
+        Map<Float, String> result = new TreeMap<>();
         for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
             float k = Float.parseFloat(entry.getKey());
-            result.put(k, entry.getValue().getAsString());
+            result.put(k, names(entry.getValue()));
         }
         return result;
     }

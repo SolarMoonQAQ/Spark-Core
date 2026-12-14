@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -33,11 +34,18 @@ public class EventExecutor {
     private final ParticleMolangEnvironment molang;
     private final ParticleEmitterInstance emitter;
     private final Level level;
+    private final List<String> particleExpirationNames;
 
     public EventExecutor(ParticleMolangEnvironment molang, ParticleEmitterInstance emitter, Level level) {
         this.molang = molang;
         this.emitter = emitter;
         this.level = level;
+        var lifetime = emitter.getDefinition().getParticlePreset().findLifetimeEvents();
+        // 在实例初始化时拆分，避免每颗粒子死亡时反复解析。旧内容可继续使用 on_expire。
+        this.particleExpirationNames = lifetime == null || lifetime.getExpirationEvent().isBlank()
+                ? List.of("on_expire")
+                : Arrays.stream(lifetime.getExpirationEvent().split(","))
+                        .map(String::trim).filter(name -> !name.isEmpty()).toList();
     }
 
     // ==================== 按事件名称执行 ====================
@@ -297,21 +305,20 @@ public class EventExecutor {
 
     // ==================== 生命周期快捷方法 ====================
 
-    /**
-     * 触发粒子过期事件（查找定义中 "on_expire" 事件）。
-     */
+    /** 触发粒子自身的过期事件，独立于发射器的过期事件。 */
     public void fireExpirationEvents(int particleIndex, ParticleArray buf) {
-        Map<String, List<EventNode>> events = emitter.getDefinition().getEvents();
-        if (events == null || events.isEmpty()) return;
-        List<EventNode> onExpire = events.get("on_expire");
-        if (onExpire != null) execute(onExpire, buf, particleIndex);
+        fireEventNames(particleExpirationNames, buf, particleIndex);
     }
 
     /**
      * 触发发射器创建事件。
      */
     public void fireEmitterCreationEvents() {
-        // 由 EmitterLifetimeEvents 运行时组件触发
+        var lifetime = emitter.getDefinition().getEmitterPreset().findLifetimeEvents();
+        if (lifetime != null && !lifetime.getCreationEvent().isBlank()) {
+            fireEventNames(Arrays.stream(lifetime.getCreationEvent().split(","))
+                    .map(String::trim).filter(name -> !name.isEmpty()).toList());
+        }
     }
 
     /**

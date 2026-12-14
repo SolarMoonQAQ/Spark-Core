@@ -21,7 +21,7 @@ public class ParticleArray {
 
     private static final int INITIAL_CAPACITY = 256;
     private static final int GROWTH_FACTOR = 2;
-    private static final int MAX_CAPACITY = 16384;
+    public static final int MAX_CAPACITY = 16384;
     private static final Random RANDOM = new Random();
 
     // ====== 碰撞标志位（collFlags 的数位定义）======
@@ -38,6 +38,8 @@ public class ParticleArray {
 
     // ====== 运动 ======
     private float[] velX, velY, velZ;
+    // 仅需要朝向的公告板按需分配。三元组随粒子移动，低速时沿用最后的方向。
+    private float[] dirX, dirY, dirZ;
     private float[] accelX, accelY, accelZ;
     private float[] dragCoeff;
 
@@ -163,6 +165,11 @@ public class ParticleArray {
         velX = growArray(velX, newCapacity);
         velY = growArray(velY, newCapacity);
         velZ = growArray(velZ, newCapacity);
+        if (dirX != null) {
+            dirX = growArray(dirX, newCapacity);
+            dirY = growArray(dirY, newCapacity);
+            dirZ = growArray(dirZ, newCapacity);
+        }
         accelX = growArray(accelX, newCapacity);
         accelY = growArray(accelY, newCapacity);
         accelZ = growArray(accelZ, newCapacity);
@@ -234,6 +241,7 @@ public class ParticleArray {
 
         posX[slot] = 0; posY[slot] = 0; posZ[slot] = 0;
         prevPosX[slot] = 0; prevPosY[slot] = 0; prevPosZ[slot] = 0;
+        if (dirX != null) dirX[slot] = dirY[slot] = dirZ[slot] = 0;
         velX[slot] = 0; velY[slot] = 0; velZ[slot] = 0;
         accelX[slot] = 0; accelY[slot] = 0; accelZ[slot] = 0;
         dragCoeff[slot] = 0;
@@ -324,6 +332,9 @@ public class ParticleArray {
     private void copySlotTo(int src, int dst) {
         posX[dst] = posX[src];      posY[dst] = posY[src];      posZ[dst] = posZ[src];
         prevPosX[dst] = prevPosX[src]; prevPosY[dst] = prevPosY[src]; prevPosZ[dst] = prevPosZ[src];
+        if (dirX != null) {
+            dirX[dst] = dirX[src]; dirY[dst] = dirY[src]; dirZ[dst] = dirZ[src];
+        }
         velX[dst] = velX[src];      velY[dst] = velY[src];      velZ[dst] = velZ[src];
         accelX[dst] = accelX[src];  accelY[dst] = accelY[src];  accelZ[dst] = accelZ[src];
         dragCoeff[dst] = dragCoeff[src];
@@ -370,6 +381,14 @@ public class ParticleArray {
         System.arraycopy(src.prevPosY, 0, prevPosY, 0, srcCount);
         System.arraycopy(src.prevPosZ, 0, prevPosZ, 0, srcCount);
 
+        if (src.dirX != null) {
+            ensureDirections();
+            System.arraycopy(src.dirX, 0, dirX, 0, srcCount);
+            System.arraycopy(src.dirY, 0, dirY, 0, srcCount);
+            System.arraycopy(src.dirZ, 0, dirZ, 0, srcCount);
+        } else if (dirX != null) {
+            dirX = dirY = dirZ = null;
+        }
         System.arraycopy(src.velX, 0, velX, 0, srcCount);
         System.arraycopy(src.velY, 0, velY, 0, srcCount);
         System.arraycopy(src.velZ, 0, velZ, 0, srcCount);
@@ -463,6 +482,21 @@ public class ParticleArray {
     public float getPrevPosZ(int i) { return prevPosZ[i]; }
 
     // 速度
+    private void ensureDirections() {
+        if (dirX == null) {
+            dirX = new float[capacity]; dirY = new float[capacity]; dirZ = new float[capacity];
+        }
+    }
+
+    public void setDirection(int i, float x, float y, float z) {
+        ensureDirections();
+        dirX[i] = x; dirY[i] = y; dirZ[i] = z;
+    }
+
+    public float getDirX(int i) { return dirX == null ? 0 : dirX[i]; }
+    public float getDirY(int i) { return dirY == null ? 0 : dirY[i]; }
+    public float getDirZ(int i) { return dirZ == null ? 0 : dirZ[i]; }
+
     public float getVelX(int i) { return velX[i]; }
     public float getVelY(int i) { return velY[i]; }
     public float getVelZ(int i) { return velZ[i]; }

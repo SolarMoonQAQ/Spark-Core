@@ -32,9 +32,6 @@ class ContentParticleLoadTest {
      * 变大说明有新回归；变小说明修好了（同时删掉这里的条目）。
      * <p>
      * 当前为空 —— 内容包里的 7 个预设全部可加载。
-     * （`rain`/`snow` 曾因 `uv.uv` 是 MoLang 表达式而无法加载，已由
-     * {@code ParticleAppearanceBillboard.readFloatArray()} 的容错降级修复；
-     * 完整的逐粒子 UV 表达式求值仍见 particle_soa_plan.md §14.5。）
      */
     private static final Map<String, String> KNOWN_UNLOADABLE = Map.of();
 

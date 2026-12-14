@@ -28,7 +28,7 @@ import org.joml.Vector3f;
  * <ul>
  *   <li>{@code ROTATE_XYZ}：同时抵消 yaw 和 pitch，面片始终正对摄像机</li>
  *   <li>{@code ROTATE_Y}：仅抵消 yaw + pitch + roll，面片绕世界 Y 轴旋转</li>
- *   <li>{@code DIRECTION_*}：通过视图矩阵获取世界轴方向，用 rotateTo 对齐</li>
+ *   <li>{@code DIRECTION_*}：将指定局部轴对齐粒子方向，另一轴尽量朝上</li>
  *   <li>{@code LOOKAT_DIRECTION}：速度对齐的拉伸 billboard，面片宽度轴沿速度、法线尽量朝相机</li>
  * </ul>
  */
@@ -37,7 +37,7 @@ public final class BillboardHelper {
     // 可复用临时变量
     private static final Vector3f TEMP_DIR = new Vector3f();
     private static final Vector3f TEMP_AXIS = new Vector3f();
-    private static final Matrix4f TEMP_MAT = new Matrix4f();
+    private static final Vector3f TEMP_UP = new Vector3f();
     private static final Matrix3f TEMP_BASIS = new Matrix3f();
     private static final Quaternionf TEMP_QUAT = new Quaternionf();
 
@@ -57,7 +57,7 @@ public final class BillboardHelper {
      * @param r,g,b,a     颜色
      * @param rotation    粒子自旋角（度）
      * @param mode        Billboard 朝向模式
-     * @param velX,velY,velZ 粒子速度（用于 LOOKAT_DIRECTION）
+     * @param dirX,dirY,dirZ 粒子的自定义方向或速度方向
      * @param px,py,pz    粒子世界坐标（LOOKAT_DIRECTION 求「朝相机」的轴时需要）
      * @param light       光照值
      */
@@ -67,7 +67,7 @@ public final class BillboardHelper {
                                         float u0, float v0, float u1, float v1,
                                         float r, float g, float b, float a,
                                         float rotation, BillboardMode mode,
-                                        float velX, float velY, float velZ,
+                                        float dirX, float dirY, float dirZ,
                                         float px, float py, float pz,
                                         int light) {
         float hw = width / 2f;
@@ -75,9 +75,9 @@ public final class BillboardHelper {
 
         // 1. 应用 Billboard 朝向旋转（抵消/部分抵消摄像机旋转）
         if (mode == BillboardMode.LOOKAT_DIRECTION) {
-            applyDirectionAligned(pose, viewPose, camera, velX, velY, velZ, px, py, pz);
+            applyDirectionAligned(pose, viewPose, camera, dirX, dirY, dirZ, px, py, pz);
         } else {
-            applyBillboardRotation(pose, viewPose, camera, mode, velX, velY, velZ);
+            applyBillboardRotation(pose, viewPose, camera, mode, dirX, dirY, dirZ);
         }
 
         // 2. 应用粒子自旋（作用于 XY 平面）
@@ -104,7 +104,7 @@ public final class BillboardHelper {
      */
     private static void applyBillboardRotation(PoseStack pose, Matrix4f viewPose,
                                                 Camera camera, BillboardMode mode,
-                                                float velX, float velY, float velZ) {
+                                                float dirX, float dirY, float dirZ) {
         switch (mode) {
             case ROTATE_XYZ, LOOKAT_XYZ -> {
                 // 同时抵消 yaw 和 pitch，使面片始终正对摄像机
@@ -118,29 +118,11 @@ public final class BillboardHelper {
                 // 补 -yaw 后跟随摄像机水平旋转，面片仅在 Y 轴方向旋转
                 pose.mulPose(Axis.YN.rotationDegrees(camera.getYRot()));
             }
-            case DIRECTION_X -> {
-                // 面片法线朝世界 X 轴：取视图矩阵第 0 列（世界 X 在视图空间的表示）
-                viewPose.getColumn(0, TEMP_AXIS);
-                TEMP_AXIS.normalize();
-                pose.mulPose(new Quaternionf().rotateTo(0, 0, 1, TEMP_AXIS.x, TEMP_AXIS.y, TEMP_AXIS.z));
-            }
-            case DIRECTION_Y -> {
-                viewPose.getColumn(1, TEMP_AXIS);
-                TEMP_AXIS.normalize();
-                pose.mulPose(new Quaternionf().rotateTo(0, 0, 1, TEMP_AXIS.x, TEMP_AXIS.y, TEMP_AXIS.z));
-            }
-            case DIRECTION_Z -> {
-                viewPose.getColumn(2, TEMP_AXIS);
-                TEMP_AXIS.normalize();
-                pose.mulPose(new Quaternionf().rotateTo(0, 0, 1, TEMP_AXIS.x, TEMP_AXIS.y, TEMP_AXIS.z));
-            }
-            case LOOKAT_DIRECTION -> {
-                // 将速度方向变换到视图空间，然后对齐法线
-                transformDirection(TEMP_DIR, viewPose, velX, velY, velZ);
-                float lenSq = TEMP_DIR.x * TEMP_DIR.x + TEMP_DIR.y * TEMP_DIR.y + TEMP_DIR.z * TEMP_DIR.z;
-                if (lenSq > 0.0001f) {
-                    TEMP_DIR.normalize();
-                    pose.mulPose(new Quaternionf().rotateTo(0, 0, 1, TEMP_DIR.x, TEMP_DIR.y, TEMP_DIR.z));
+            case DIRECTION_X, DIRECTION_Y, DIRECTION_Z -> {
+                if (directionBasis(mode, dirX, dirY, dirZ, TEMP_BASIS)) {
+                    pose.mulPose(TEMP_QUAT.setFromNormalized(TEMP_BASIS).normalize());
+                } else {
+                    applyBillboardRotation(pose, viewPose, camera, BillboardMode.ROTATE_XYZ, 0, 0, 0);
                 }
             }
             default -> {
@@ -164,15 +146,15 @@ public final class BillboardHelper {
      * {@code direction_*}。
      */
     private static void applyDirectionAligned(PoseStack pose, Matrix4f viewPose, Camera camera,
-                                              float velX, float velY, float velZ,
+                                              float dirX, float dirY, float dirZ,
                                               float px, float py, float pz) {
-        float lenSq = velX * velX + velY * velY + velZ * velZ;
-        if (lenSq < 1.0E-8f) {
-            applyBillboardRotation(pose, viewPose, camera, BillboardMode.ROTATE_XYZ, velX, velY, velZ);
+        float lenSq = dirX * dirX + dirY * dirY + dirZ * dirZ;
+        if (!(lenSq > 1.0E-12f) || !Float.isFinite(lenSq)) {
+            applyBillboardRotation(pose, viewPose, camera, BillboardMode.ROTATE_XYZ, dirX, dirY, dirZ);
             return;
         }
         float inv = 1f / (float) Math.sqrt(lenSq);
-        float dx = velX * inv, dy = velY * inv, dz = velZ * inv;
+        float dx = dirX * inv, dy = dirY * inv, dz = dirZ * inv;
 
         // 相机方向减去它在速度上的分量 = 垂直于速度、且最接近「朝相机」的法线
         Vec3 cam = camera.getPosition();
@@ -185,7 +167,7 @@ public final class BillboardHelper {
         tz -= dz * dot;
         float tLen = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
         if (tLen < 1.0E-4f) {
-            applyBillboardRotation(pose, viewPose, camera, BillboardMode.ROTATE_XYZ, velX, velY, velZ);
+            applyBillboardRotation(pose, viewPose, camera, BillboardMode.ROTATE_XYZ, dirX, dirY, dirZ);
             return;
         }
         tx /= tLen;
@@ -201,15 +183,21 @@ public final class BillboardHelper {
         pose.mulPose(TEMP_QUAT.setFromNormalized(TEMP_BASIS).normalize());
     }
 
-    /**
-     * 用矩阵的 3×3 部分变换一个方向向量。
-     */
-    private static void transformDirection(Vector3f dest, Matrix4f mat, float x, float y, float z) {
-        dest.set(
-                mat.m00() * x + mat.m10() * y + mat.m20() * z,
-                mat.m01() * x + mat.m11() * y + mat.m21() * z,
-                mat.m02() * x + mat.m12() * y + mat.m22() * z
-        );
+    /** 在粒子的仿真空间内构造右手基，视图矩阵由 PoseStack 应用一次。 */
+    static boolean directionBasis(BillboardMode mode, float x, float y, float z, Matrix3f out) {
+        float lengthSq = x * x + y * y + z * z;
+        if (!(lengthSq > 1e-12f) || !Float.isFinite(lengthSq)) return false;
+        Vector3f dir = TEMP_DIR.set(x, y, z).normalize();
+        Vector3f up = TEMP_UP.set(0, 1, 0);
+        if (Math.abs(dir.y) > 0.9999f) up.set(0, 0, 1);
+        up.fma(-up.dot(dir), dir).normalize();
+        switch (mode) {
+            case DIRECTION_X -> out.set(dir, up, dir.cross(up, TEMP_AXIS));
+            case DIRECTION_Y -> out.set(up, dir, up.cross(dir, TEMP_AXIS));
+            case DIRECTION_Z -> out.set(up.cross(dir, TEMP_AXIS), up, dir);
+            default -> throw new IllegalArgumentException(mode.name());
+        }
+        return true;
     }
 
     private static void vertex(VertexConsumer vc, PoseStack.Pose matrix,

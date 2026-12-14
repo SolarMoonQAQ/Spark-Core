@@ -90,34 +90,31 @@ class ParticleComponentFieldTest {
 
     // ==================== UV / 翻页书 ====================
 
-    /** 规范里 uv / uv_size 允许 MoLang 表达式；解析不出数值时回退默认值而不是让整个定义加载失败 */
     @Test
-    void uvExpressionFallsBackInsteadOfFailing() {
-        ParticleAppearanceBillboard def = ParticleAppearanceBillboard.fromJson(json("""
-                {"uv": {"texture_width": 128, "texture_height": 128,
+    void dynamicUvPreservesPixelExpressions() {
+        var uv = ParticleAppearanceBillboard.fromJson(json("""
+                {"uv": {"texture_width": 128, "texture_height": 64,
                         "uv": ["math.floor(variable.particle_random_2*8)*8", 72],
-                        "uv_size": [8, 8]}}"""));
-        var uv = def.getUv();
-        assertNotNull(uv);
-        // u 回退为 0（该行第一格精灵），v 照常解析
-        assertEquals(0f, uv.getU0(), 1e-6f);
-        assertEquals(72f / 128f, uv.getV0(), 1e-6f);
-        assertEquals(8f / 128f, uv.getU1(), 1e-6f);
-        assertEquals(80f / 128f, uv.getV1(), 1e-6f);
+                        "uv_size": [8, "variable.size"]}}""")).getUv();
+        var pixels = uv.dynamicPixels();
+        assertEquals("math.floor(variable.particle_random_2*8)*8", pixels.u());
+        assertEquals("72", pixels.v());
+        assertEquals("8", pixels.width());
+        assertEquals("variable.size", pixels.height());
+        assertEquals(128, pixels.texW());
+        assertEquals(64, pixels.texH());
     }
 
     @Test
-    void uvSizeExpressionFallsBackToDefaultSize() {
-        ParticleAppearanceBillboard def = ParticleAppearanceBillboard.fromJson(json("""
-                {"uv": {"texture_width": 128, "texture_height": 128,
-                        "uv": [32, 88], "uv_size": ["variable.size", "variable.size"]}}"""));
-        var uv = def.getUv();
-        assertNotNull(uv);
-        // 默认尺寸 1 像素
-        assertEquals(32f / 128f, uv.getU0(), 1e-6f);
-        assertEquals(88f / 128f, uv.getV0(), 1e-6f);
-        assertEquals(33f / 128f, uv.getU1(), 1e-6f);
-        assertEquals(89f / 128f, uv.getV1(), 1e-6f);
+    void staticUvUsesNormalizedConstantsWithSafeTextureDimensions() {
+        var uv = ParticleAppearanceBillboard.fromJson(json("""
+                {"uv": {"texture_width": 128, "texture_height": 0,
+                        "uv": ["32", 1], "uv_size": [8, -1]}}""")).getUv();
+        assertNull(uv.dynamicPixels());
+        assertEquals(0.25f, uv.getU0());
+        assertEquals(1, uv.getV0());
+        assertEquals(40f / 128f, uv.getU1());
+        assertEquals(0, uv.getV1());
     }
 
     @Test

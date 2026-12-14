@@ -11,6 +11,10 @@ import cn.solarmoon.spark_core.particle.client.ParticleMolangEnvironment;
  * 确保组件内部求值时使用的是已绑定了发射器/粒子变量的上下文。
  */
 public interface IEmitterComponent {
+    /** 无状态组件共享编译结果，有状态组件为每个发射器创建独立副本。 */
+    default IEmitterComponent forInstance() { return this; }
+    /** 首 tick 位姿与变量就绪后、第一次发射前调用一次。 */
+    default void onCreate(ParticleMolangEnvironment molang) {}
     /** 每 tick 调用 */
     void tick(ParticleArray buf, float tickDt, ParticleMolangEnvironment molang);
     /** 新粒子生成时的回调 */
