@@ -5,7 +5,6 @@ import cn.solarmoon.spark_core.particle.client.ParticleEmitterManager;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import cn.solarmoon.spark_core.visual_effect.VisualEffectRenderer;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.jetbrains.annotations.Nullable;
@@ -18,7 +17,7 @@ import java.util.List;
  * 继承 {@link VisualEffectRenderer} 以获得 renderStage 调度支持：
  * <ul>
  *   <li>{@link #tick()} — 驱动 {@link ParticleEmitterManager} 的发射器更新</li>
- *   <li>{@link #getRenderStage()} — 返回 {@link RenderLevelStageEvent.Stage#AFTER_ENTITIES}</li>
+ *   <li>{@link #getRenderStage()} — 返回 {@link RenderLevelStageEvent.Stage#AFTER_PARTICLES}</li>
  *   <li>{@link #render(RenderLevelStageEvent, MultiBufferSource, float)} — 遍历所有活跃发射器渲染 Billboard 粒子</li>
  * </ul>
  */
@@ -49,9 +48,9 @@ public class ParticleVisualEffectRenderer extends VisualEffectRenderer {
     }
 
     /**
-     * 在 AFTER_ENTITIES 阶段渲染所有活跃粒子的 Billboard。
+     * 在 AFTER_PARTICLES 阶段渲染所有活跃粒子的 Billboard。
      * <p>
-     * AFTER_ENTITIES 阶段的 PoseStack 不含摄像机平移，仅含摄像机旋转。
+     * AFTER_PARTICLES 阶段的 PoseStack 不含摄像机平移，仅含摄像机旋转。
      * 因此需手动 translate(-camPos) 将渲染偏移到摄像机相对空间，
      * 与 {@code PartAssemblyRenderer} 等 MM 渲染器保持一致。
      */
@@ -61,18 +60,16 @@ public class ParticleVisualEffectRenderer extends VisualEffectRenderer {
         var camera = event.getCamera();
         var camPos = camera.getPosition();
 
-        // 获取完整光照数据（打包的天空+方块光照）
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
 
-        int light = LevelRenderer.getLightColor(mc.level, camera.getBlockPosition());
         List<ParticleEmitterInstance> emitters = ParticleEmitterManager.getInstance().getActiveEmitters();
 
-        // PoseStack 偏移到摄像机相对空间（AFTER_ENTITIES 阶段需手动处理摄像机平移）
+        // PoseStack 偏移到摄像机相对空间（AFTER_PARTICLES 阶段需手动处理摄像机平移）
         pose.pushPose();
         pose.translate(-camPos.x, -camPos.y, -camPos.z);
 
-        renderer.renderAll(emitters, pose, bufferSource, camera, partialTicks, light);
+        renderer.renderAll(emitters, pose, bufferSource, camera, partialTicks, mc.level);
 
         pose.popPose();
 

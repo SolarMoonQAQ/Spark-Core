@@ -7,12 +7,19 @@ import cn.solarmoon.spark_core.particle.common.data.ParticlePreset.BillboardMode
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Camera;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.Level;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+
+import java.util.List;
+import java.util.function.ToIntFunction;
 
 /**
  * 粒子 Billboard 渲染器入口。
@@ -20,20 +27,26 @@ import org.joml.Vector3f;
  * 遍历所有发射器，对每个存活粒子进行 partialTick lerp 插值后提交 Billboard 顶点。
  * 使用 PoseStack 管线（push/translate → 朝向旋转 → 四边形 → pop），
  * 由 PoseStack 的视图变换自动处理世界→屏幕映射。
- * 建议挂在 RenderLevelStageEvent.Stage.AFTER_ENTITIES 阶段。
+ * 建议挂在 RenderLevelStageEvent.Stage.AFTER_PARTICLES 阶段。
  */
 public class ParticleRenderer {
 
     /** 求粒子世界坐标的临时向量（渲染线程独占）。 */
     private static final Vector3f TEMP_WORLD_POS = new Vector3f();
 
-    /**
-     * 渲染单个发射器中的所有粒子。
-     */
+    // 第一人称路径仅传固定光照，按需为世界渲染创建缓存。
+    private ParticleLightCache lightCache;
+
+    /** 以调用者指定的固定光照绘制单个发射器，供第一人称等视图特效使用。 */
     public void renderEmitter(ParticleEmitterInstance emitter, PoseStack pose,
                               MultiBufferSource buffer, Camera camera,
                               float partialTick, int light) {
+        renderEmitter(emitter, pose, buffer, camera, partialTick, light, null);
+    }
 
+    private void renderEmitter(ParticleEmitterInstance emitter, PoseStack pose,
+                               MultiBufferSource buffer, Camera camera, float partialTick, int light,
+                               @Nullable ToIntFunction<BlockPos> lookup) {
         ParticleDoubleBuffer db = emitter.getDoubleBuffer();
         ParticleArray buf = db.getRender(); // volatile 读
 
@@ -74,7 +87,7 @@ public class ParticleRenderer {
             pose.pushPose();
             pose.translate(rx, ry, rz);
 
-            // lookat_direction 的方向基取世界坐标；局部空间发射器的粒子坐标是发射器局部坐标，先换到世界
+            // 朝向计算与环境光采样共用插值后的世界坐标。
             Vector3f worldPos = TEMP_WORLD_POS.set(rx, ry, rz);
             if (localSpace) {
                 emitter.getTransform().transformPosition(worldPos);
@@ -87,7 +100,7 @@ public class ParticleRenderer {
                     buf.getRot(i), mode,
                     buf.getDirX(i), buf.getDirY(i), buf.getDirZ(i),
                     worldPos.x, worldPos.y, worldPos.z,
-                    light);
+                    lookup == null ? light : lightCache.sample(worldPos.x, worldPos.y, worldPos.z, lookup));
 
             pose.popPose();
         }
@@ -97,10 +110,21 @@ public class ParticleRenderer {
         }
     }
 
-    /**
-     * 批量渲染所有发射器的粒子。
-     */
-    public void renderAll(java.util.List<ParticleEmitterInstance> emitters, PoseStack pose,
+    /** 世界粒子按所在方块取光。每次渲染独立采样，避免跨维度或光照更新后复用旧值。 */
+    public void renderAll(List<ParticleEmitterInstance> emitters, PoseStack pose,
+                          MultiBufferSource buffer, Camera camera, float partialTick, Level level) {
+        if (emitters.isEmpty()) return;
+        if (lightCache == null) lightCache = new ParticleLightCache();
+        lightCache.clear();
+        ToIntFunction<BlockPos> lookup = pos -> level.hasChunkAt(pos) ? LevelRenderer.getLightColor(level, pos) : 0;
+        for (ParticleEmitterInstance emitter : emitters) {
+            boolean lit = emitter.getDefinition().getParticlePreset().hasLighting();
+            renderEmitter(emitter, pose, buffer, camera, partialTick, LightTexture.FULL_BRIGHT, lit ? lookup : null);
+        }
+    }
+
+    /** 保留调用者提供统一环境光的批量渲染入口。 */
+    public void renderAll(List<ParticleEmitterInstance> emitters, PoseStack pose,
                           MultiBufferSource buffer, Camera camera,
                           float partialTick, int light) {
         for (ParticleEmitterInstance emitter : emitters) {
