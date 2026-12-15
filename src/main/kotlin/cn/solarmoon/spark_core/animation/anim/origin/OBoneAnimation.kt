@@ -22,30 +22,34 @@ data class OBoneAnimation(
      */
     var rootAnimation: OAnimation? = null
 
+    /**
+     * 播放层已将循环时间折回片段内。按 Blockbench 默认行为，轨道两端保持最近关键帧，
+     * 仅空轨道取通道默认值。单帧也要在采样时求值，因为该帧可能包含随时间变化的表达式。
+     */
     private fun getPresentAnimValue(
         valueMap: LinkedHashMap<Float, OKeyFrame>,
         time: Float,
         anim: AnimInstance,
         defaultValue: Vector3f
     ): Vector3f {
-        // 在各个时间内两两遍历，定位到当前间隔进行变换
-        valueMap.onEachIndexed { index, entry ->
-            val kNow = entry
-            val kTarget = valueMap.entries.elementAtOrElse(index + 1) { kNow }
-            val tNow = kNow.key
-            val tTarget = kTarget.key
-            if (time in tNow..<tTarget) {
-                val timeInternal = tTarget - tNow
-                val progress = (time - tNow) / timeInternal
-                return kTarget.value.interpolation.lerp(progress, valueMap, index, anim)
+        val frames = valueMap.entries.iterator()
+        if (!frames.hasNext()) return defaultValue
+
+        var left = frames.next()
+        // 分离关键帧在命中时取 pre，越过容差后才从 post 出发。
+        if (time - left.key < KEY_TIME_EPSILON) return left.value.pre.eval(anim)
+        var index = 0
+        while (frames.hasNext()) {
+            val right = frames.next()
+            if (kotlin.math.abs(time - right.key) < KEY_TIME_EPSILON) return right.value.pre.eval(anim)
+            if (time < right.key) {
+                val progress = (time - left.key) / (right.key - left.key)
+                return right.value.interpolation.lerp(progress, valueMap, index, anim)
             }
+            left = right
+            index++
         }
-
-        if (valueMap.isNotEmpty() && time >= valueMap.keys.last()) {
-            return valueMap.values.last().post.eval(anim)
-        }
-
-        return defaultValue
+        return left.value.post.eval(anim)
     }
 
     /**
@@ -58,7 +62,7 @@ data class OBoneAnimation(
 
     /**
      * 获取当前绑定实体在当前动画的当前tick所对应的位移值，也就是说该值没有额外加工，仅是代表了动画文件里某一tick的位移
-     * @return 获取指定tick位置的位移数值，如果不在任何区间内，返回第一个位置
+     * @return 获取指定tick位置的位移数值，首尾区间外保持对应端点的位置
      */
     fun getAnimPosAt(time: Float, anim: AnimInstance): Vector3f {
         return getPresentAnimValue(position, time, anim, Vector3f()).mul(-1/16f,1/16f,1/16f)
@@ -66,7 +70,7 @@ data class OBoneAnimation(
 
     /**
      * 获取当前绑定实体在当前动画的当前tick所对应的缩放值，也就是说该值没有额外加工，仅是代表了动画文件里某一tick的缩放
-     * @return 获取指定tick位置的缩放数值，如果不在任何区间内，返回第一个位置
+     * @return 获取指定tick位置的缩放数值，首尾区间外保持对应端点的位置
      */
     fun getAnimScaleAt(time: Float, anim: AnimInstance): Vector3f {
         return getPresentAnimValue(scale, time, anim, Vector3f(1f))
@@ -81,6 +85,9 @@ data class OBoneAnimation(
 //    }
 
     companion object {
+        /** Blockbench 判断采样时间命中关键帧的容差，单位为秒。 */
+        private const val KEY_TIME_EPSILON = 1f / 1200f
+
         @JvmStatic
         val CODEC: Codec<OBoneAnimation> = RecordCodecBuilder.create {
             it.group(
