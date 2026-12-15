@@ -95,7 +95,7 @@ public class New6Dof extends Constraint {
     /**
      * order in which to apply axis rotations (not null)
      */
-    final private RotationOrder rotationOrder;
+    private RotationOrder rotationOrder;
     /**
      * translational motor
      */
@@ -414,7 +414,7 @@ public class New6Dof extends Constraint {
      * @return an enum value (not null)
      */
     public RotationOrder getRotationOrder() {
-        checkRotationOrder();
+        assert checkRotationOrder();
         assert rotationOrder != null;
         return rotationOrder;
     }
@@ -643,6 +643,7 @@ public class New6Dof extends Constraint {
         long constraintId = nativeId();
         int rotOrder = rotationOrder.ordinal();
         setRotationOrder(constraintId, rotOrder);
+        this.rotationOrder = rotationOrder;
     }
 
     /**
