@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.animation.skeleton.ik
 import cn.solarmoon.spark_core.animation.skeleton.Skeleton
 import cn.solarmoon.spark_core.animation.skeleton.SkeletonPose
 import org.joml.Quaternionf
+import org.joml.Vector3f
 
 /** 只保存当前路径的局部修正量。按本步原始动画重建初值，再由共用路径做限位投影和 FK。 */
 internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
@@ -16,6 +17,10 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
     }
     var canPredict = false
         private set
+    var unfinished = false
+        private set
+    private val goal = Vector3f()
+    private val orientation = Quaternionf()
     private var previous = Long.MIN_VALUE
     private var position = false
     private var rotation = false
@@ -23,6 +28,12 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
     fun record(step: IKSolveContext, chain: IKChain, active: IntArray, number: Long) {
         previous = number
         canPredict = false
+        val predict = chain.result.warmStarted && !unfinished
+        unfinished = step.useDls && !chain.result.converged
+        if (unfinished) {
+            goal.set(step.goal)
+            if (step.useRotation) orientation.set(step.orientation)
+        }
         position = step.usePosition
         rotation = step.useRotation
         for (k in chain.path.indices) {
@@ -42,12 +53,18 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
                 delta[j + current.size] = v + (v - delta[j])
                 delta[j] = v
             }
-            if (chain.result.warmStarted) canPredict = true
+            if (predict && !unfinished) canPredict = true
         }
     }
 
     fun matches(step: IKSolveContext, chain: IKChain, active: IntArray, number: Long): Boolean {
         if (previous + 1 != number || position != step.usePosition || rotation != step.useRotation) return false
+        if (unfinished) {
+            if (!step.useDls) return false
+            var change = goal.distanceSquared(step.goal) * step.invLength2
+            if (rotation) change += sq(angle(orientation, step.orientation) / PI_F)
+            if (change > sq(0.05f)) return false
+        }
         for (k in chain.path.indices) {
             if (mask[k] != active[chain.path[k]]) return false
         }

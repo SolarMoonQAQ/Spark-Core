@@ -19,7 +19,7 @@ internal object SingleJointSolver : IKSolver {
 internal object CCDSolver : IKSolver {
     override fun solve(chain: IKChain, step: IKSolveContext) {
         step.tryWarmStart(chain)
-        refine(chain, step, step.settings.maxIterations)
+        refine(chain, step, step.iterationLimit)
     }
 
     fun refine(chain: IKChain, step: IKSolveContext, budget: Int) {
@@ -45,13 +45,13 @@ internal object TwoBoneSolver : IKSolver {
             step.restoreBest(chain)
         }
         if (!step.tryWarmStart(chain) && step.usePosition && chain.elbow >= 0 &&
-            !step.reached() && step.settings.maxIterations > 1) {
+            !step.reached() && step.iterationLimit > 1) {
             // 受限坐标中，几何上最近的初值也可能卡在限位。保留基础姿态这条搜索路径。
             step.start(chain)
-            CCDSolver.refine(chain, step, min(6, step.settings.maxIterations / 2))
+            CCDSolver.refine(chain, step, min(6, step.iterationLimit / 2))
             step.restoreBest(chain)
         }
-        CCDSolver.refine(chain, step, step.settings.maxIterations)
+        CCDSolver.refine(chain, step, step.iterationLimit)
     }
 }
 
@@ -90,7 +90,8 @@ internal class TwoBoneStep(private val step: IKSolveContext) {
         bend.orthogonalize(ray)
     }
 
-    fun seed(chain: IKChain) {
+    /** 每个弯曲分支均从本步动画独立构造。调用方可以在评分前按实际关节约束修正。 */
+    inline fun seed(chain: IKChain, evaluate: () -> Unit = { step.consider(chain) }) {
         val root = chain.path[chain.shoulder]
         val elbow = chain.path[chain.elbow]
         step.pivot(root, shoulder)
@@ -122,7 +123,7 @@ internal class TwoBoneStep(private val step: IKSolveContext) {
                 for (k in chain.shoulder until chain.elbow) step.axis.adjust(chain, k, goalElbow, elbow)
                 if (twist != 0 && hinge != null) alignHinge(chain, root, elbow, hinge, twist == 2)
                 for (k in chain.elbow until chain.size) step.axis.adjust(chain, k, end)
-                step.consider(chain)
+                evaluate()
             }
         }
     }

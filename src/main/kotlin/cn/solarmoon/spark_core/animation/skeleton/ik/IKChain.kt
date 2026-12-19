@@ -17,7 +17,11 @@ class IKTarget @JvmOverloads constructor(
     val pole: Vector3fc? = null
 )
 
-enum class IKStrategy { SINGLE, TWO_BONE, CCD }
+enum class IKStrategy {
+    SINGLE, TWO_BONE, CCD,
+    /** 多轴旋转链默认使用阻尼最小二乘。保留几何解与 CCD 处理退化和不支持的任务。 */
+    DLS
+}
 
 enum class IKStatus {
     INACTIVE, CONVERGED, NO_DOF, CONFLICT, INVALID_INPUT, UNSUPPORTED_TRANSFORM, STALLED, ITERATION_LIMIT
@@ -29,6 +33,9 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
         internal set
     val converged get() = status == IKStatus.CONVERGED
     var iterations = 0
+        internal set
+    /** 本步实际采用的迭代上限。未执行时为零。 */
+    var iterationLimit = 0
         internal set
     /** 本步是否采用上一个子步的关节修正作为迭代初值。 */
     var warmStarted = false
@@ -45,6 +52,7 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     internal fun reset() {
         status = IKStatus.INACTIVE
         iterations = 0
+        iterationLimit = 0
         warmStarted = false
         positionError = null
         rotationError = null
@@ -81,18 +89,13 @@ class IKChain internal constructor(
     internal val shoulder: Int
     internal val elbow: Int
     val strategy: IKStrategy
+    internal val standardSolver: IKSolver
+    internal val analyticPosition: Boolean
     internal val solver: IKSolver
     internal val result: IKSolveResult
     internal val previousBend = Vector3f()
     internal var bendStep = Long.MIN_VALUE
     internal var corrections: IKCorrections? = null
-
-    /** 实验性热启动。适合连续跟踪，逐链启用。可在骨架所属线程切换。 */
-    var warmStart = false
-        set(value) {
-            if (!value) corrections = null
-            field = value
-        }
 
     /** 瞬移、切换跟踪对象等不连续事件可主动丢弃历史，保留绑定和本步目标。 */
     fun clearHistory() {
@@ -132,11 +135,18 @@ class IKChain internal constructor(
         val last = Vector3f()
         val centers = ArrayList<Int>()
         var sliders = 0
+        var rotatingNodes = 0
+        var multiAxis = false
+        var hasBall = false
         for (p in path.indices) {
             val n = path[p]
             val joint = skeleton.nodes[n].joint
             sliders += joint.axes.count { it.writable && !it.rotation }
-            if (!joint.ball && joint.axes.none { it.writable && it.rotation }) continue
+            val rotations = joint.axes.count { it.writable && it.rotation }
+            if (!joint.ball && rotations == 0) continue
+            rotatingNodes++
+            if (joint.ball) hasBall = true
+            if (rotations > 1) multiAxis = true
             reference.mount(n).transformPosition(reference.position(n), pivot)
             if (centers.isEmpty() || last.distanceSquared(pivot) > 1e-12f) {
                 centers.add(p)
@@ -146,18 +156,41 @@ class IKChain internal constructor(
         if (centers.isNotEmpty() && last.distanceSquared(end) < 1e-12f) centers.removeAt(centers.lastIndex)
         shoulder = centers.getOrNull(0) ?: -1
         elbow = centers.getOrNull(1) ?: -1
-        strategy = overrideStrategy ?: when {
+        val standard = when {
             sliders == 0 && centers.size == 2 -> IKStrategy.TWO_BONE
             sliders + centers.size <= 1 -> IKStrategy.SINGLE
             else -> IKStrategy.CCD
         }
-        solver = when (strategy) {
+        // 单铰链、单球关节、双铰链和滑轨保留原路径。简单双节球关节只追位置时也可直接解析。
+        analyticPosition = overrideStrategy == null && standard == IKStrategy.TWO_BONE &&
+            rotatingNodes == 2 && !multiAxis
+        val coupled = multiAxis || rotatingNodes > 2 || rotatingNodes == 2 && hasBall && !positionOnly
+        strategy = overrideStrategy ?: if (sliders == 0 && coupled) IKStrategy.DLS else standard
+        standardSolver = when (if (strategy == IKStrategy.DLS) standard else strategy) {
             IKStrategy.SINGLE -> SingleJointSolver
             IKStrategy.TWO_BONE -> TwoBoneSolver
-            IKStrategy.CCD -> CCDSolver
+            else -> CCDSolver
         }
+        solver = if (strategy == IKStrategy.DLS) DampedLeastSquaresSolver(skeleton, path) else standardSolver
         result = IKSolveResult(strategy)
     }
+
+    /**
+     * 可在提交前按任务重要性指定每步轮数，仍受 [IKSettings.maxIterations] 约束。
+     * null 使用自动预算。DLS 冷启动最多 6 轮，采用历史修正时最多 2 轮。
+     */
+    var iterationBudget: Int? = null
+        set(value) {
+            require(value == null || value > 0)
+            field = value
+        }
+
+    /** DLS 默认开启。可在骨架所属线程切换，关闭会清除跨步修正。 */
+    var warmStart = strategy == IKStrategy.DLS
+        set(value) {
+            if (!value) corrections = null
+            field = value
+        }
 
     val size get() = path.size
     fun node(index: Int) = path[index]

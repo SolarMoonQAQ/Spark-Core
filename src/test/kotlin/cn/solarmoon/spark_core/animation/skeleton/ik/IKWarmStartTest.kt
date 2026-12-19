@@ -54,11 +54,11 @@ class IKWarmStartTest {
     }
 
     @Test
-    fun continuousMotionReducesIterationsWithoutOverwritingAnimation() {
+    fun twoBoneWarmStartReducesIterationsWithoutOverwritingAnimation() {
         val cold = SkeletonInstance(arm)
         val warm = SkeletonInstance(arm)
-        val a = cold.bind(hand)
-        val b = warm.bind(hand).apply { warmStart = true }
+        val a = cold.bind(hand, strategy = IKStrategy.TWO_BONE)
+        val b = warm.bind(hand, strategy = IKStrategy.TWO_BONE).apply { warmStart = true }
         var baseline = 0
         var iterations = 0
         var hits = 0
@@ -147,7 +147,7 @@ class IKWarmStartTest {
             SkeletonNode("wrist", 1, JointDefinition.BALL, link)
         )))
         val grip = SkeletonAnchor(2, Matrix4f().translation(.2f, 0f, 0f))
-        val chain = rig.bind(grip).apply { warmStart = true }
+        val chain = rig.bind(grip, strategy = IKStrategy.CCD).apply { warmStart = true }
         val position = Vector3f(1f, 1f, 0f)
         val orientation = Quaternionf().rotateZ(.7f)
         rig.beginStep()
@@ -197,9 +197,9 @@ class IKWarmStartTest {
     }
 
     @Test
-    fun loweredBudgetStillAppliesToWarmIterationsAndFailuresDoNotFeedBack() {
+    fun twoBoneBudgetStillAppliesToWarmIterationsAndFailuresDoNotFeedBack() {
         val rig = SkeletonInstance(arm, IKSettings(maxIterations = 8))
-        val chain = rig.bind(hand).apply { warmStart = true }
+        val chain = rig.bind(hand, strategy = IKStrategy.TWO_BONE).apply { warmStart = true }
         var lastFailedWarm = false
         var failures = 0
         repeat(128) { k ->

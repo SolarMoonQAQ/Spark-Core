@@ -64,6 +64,10 @@ internal class IKSolveContext(
 
     private var stepNumber = 0L
     private var canWarmStart = false
+    var useDls = false
+        private set
+    var iterationLimit = 0
+        private set
 
     fun nextStep() {
         stepNumber++
@@ -96,8 +100,10 @@ internal class IKSolveContext(
         bestDeviation = Float.POSITIVE_INFINITY
         // 中断后，之前的弯曲面也不应影响新一次伸手。
         if (chain.bendStep != stepNumber - 1) chain.previousBend.zero()
+        val budget = chain.iterationBudget ?: if (useDls) 6 else settings.maxIterations
+        iterationLimit = minOf(budget, settings.maxIterations)
         start(chain)
-        consider(chain)
+        val initialScore = consider(chain)
         chain.solver.solve(chain, this)
         if (!bestScore.isFinite()) {
             restore(chain, base)
@@ -105,19 +111,25 @@ internal class IKSolveContext(
             return
         }
         restore(chain, best)
+        result.iterationLimit = iterationLimit
         measure(chain)
         result.status = when {
             reached() -> IKStatus.CONVERGED
-            result.iterations >= settings.maxIterations -> IKStatus.ITERATION_LIMIT
+            result.iterations >= iterationLimit -> IKStatus.ITERATION_LIMIT
             else -> IKStatus.STALLED
         }
-        if (chain.strategy == IKStrategy.TWO_BONE && usePosition) {
+        if (chain.standardSolver === TwoBoneSolver && usePosition) {
             limb.remember(chain)
             chain.bendStep = stepNumber
         }
-        // 冷启动得到的合法候选可在下一步继续尝试。热启动若仍未命中，下一步从动画重新搜索。
-        if (canWarmStart && (result.converged || !result.warmStarted) &&
-            (result.iterations > 1 || result.warmStarted)) {
+        // DLS 到达预算后，即使这一步只有一轮，也允许继续改进已有解。
+        // 旧 CCD 仍只允许续用一次未达标的冷启动候选，防止漂移。
+        val save = if (useDls) {
+            bestScore < initialScore && (result.warmStarted || result.iterations > 1 || !result.converged)
+        } else {
+            (result.converged || !result.warmStarted) && (result.iterations > 1 || result.warmStarted)
+        }
+        if (canWarmStart && save) {
             val corrections = chain.corrections ?: IKCorrections(chain, skeleton).also { chain.corrections = it }
             corrections.record(this, chain, active, stepNumber)
         }
@@ -156,6 +168,8 @@ internal class IKSolveContext(
 
         // 保留解析单关节、显式 pole 和带动画偏好代价的原有分支选择。
         canWarmStart = chain.warmStart && !chain.hasPole && chain.strategy != IKStrategy.SINGLE
+        useDls = chain.strategy == IKStrategy.DLS && !chain.hasPole && usePosition &&
+            (useRotation || !chain.analyticPosition)
         // 末端自身的原地旋转只参与朝向。保留有下游杠杆的同枢轴扭转关节。
         var length = 0f
         var any = false
@@ -186,10 +200,12 @@ internal class IKSolveContext(
             if (mask != 0) {
                 if (referenced[i]) return IKStatus.CONFLICT
                 if (weight < 1f) canWarmStart = false
+                if (weight < 1f || canSlide(i)) useDls = false
                 any = true
             }
         }
         invLength2 = 1f / sq(max(length, 1e-4f))
+        if (chain.strategy == IKStrategy.DLS && !useDls) canWarmStart = false
         return if (any) null else IKStatus.NO_DOF
     }
 
@@ -199,10 +215,13 @@ internal class IKSolveContext(
         if (!canWarmStart || reached() || !corrections.matches(this, chain, active, stepNumber)) return false
         start(chain, corrections)
         val before = bestScore
-        // 位置按链长、朝向按 π 归一化。历史误差超过 10% 时不外推。
-        // 初值的误差范数须小于 5%，并至少比本步已有候选减半。最终仍用原始容差验收。
+        // 上一步预算不足时可能还远离目标。只要目标连续且实际 FK 优于本步初值，
+        // 就可以从这份局部修正继续。未收敛的修正不外推。
         val residual = taskError()
-        if (residual <= sq(0.1f)) {
+        if (corrections.unfinished) {
+            if (residual < before) consider(chain)
+        } else if (residual <= sq(0.1f)) {
+            // 常规热启动要求误差范数小于 5%，且至少比本步已有候选减半。
             val threshold = minOf(before * sq(0.5f), sq(0.05f))
             if (residual < threshold) consider(chain)
             if (corrections.canPredict && !reached()) {
@@ -212,6 +231,9 @@ internal class IKSolveContext(
         }
         restoreBest(chain)
         chain.result.warmStarted = bestScore < before
+        if (chain.result.warmStarted && useDls && chain.iterationBudget == null) {
+            iterationLimit = minOf(iterationLimit, 2)
+        }
         return chain.result.warmStarted
     }
 

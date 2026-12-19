@@ -11,12 +11,15 @@ import cn.solarmoon.spark_core.animation.model.origin.OLocator
 import cn.solarmoon.spark_core.animation.model.origin.OModel
 import cn.solarmoon.spark_core.animation.skeleton.JointAxis
 import cn.solarmoon.spark_core.animation.skeleton.JointDefinition
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKSolveResult
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget
 import com.google.gson.JsonParser
 import com.mojang.serialization.JsonOps
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
+import org.joml.Quaternionf
 import org.joml.Vector3f
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
@@ -123,6 +126,38 @@ class IKPoseModifierTest {
         assertGrip(2.25f, 0f)
         assertEquals(1, binds)
         assertEquals(23, submissions)
+    }
+
+    @Test
+    fun partialPoseIsPublishedAndRefinedOnTheNextPhysicsSubstep() {
+        val goal = IKTarget(Vector3f(1f, 1f, 0f), Quaternionf().rotateZ(1.5707964f))
+        lateinit var result: IKSolveResult
+        var active = true
+        controller.poseModifier = IKPoseModifier { rig ->
+            val task = rig.bind(rig.skeleton.anchor("grip")).apply { iterationBudget = 1 }
+            result = rig.result(task)
+            IKPoseModifier.Targets {
+                if (active) rig.submit(task, goal)
+            }
+        }
+        controller.physTick()
+        assertEquals(IKStatus.ITERATION_LIMIT, result.status)
+        assertNotEquals(Vec3.ZERO, model.pose.getPhysicsLocalTransform("lower")!!.rotation)
+        controller.tick()
+        val partial = model.pose.getSpaceLocator("grip")
+        assertTrue(partial.y > 0f)
+        assertTrue(partial.x > 1f)
+
+        controller.physTick()
+        assertTrue(result.warmStarted)
+        repeat(6) { controller.physTick() }
+        assertTrue(result.converged)
+        controller.tick()
+        assertGrip(1f, 1f)
+        active = false
+        controller.physTick()
+        controller.tick()
+        assertGrip(2f, 0f)
     }
 
     @Test
