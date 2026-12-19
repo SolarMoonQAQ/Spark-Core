@@ -30,6 +30,9 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     val converged get() = status == IKStatus.CONVERGED
     var iterations = 0
         internal set
+    /** 本步是否采用上一个子步的关节修正作为迭代初值。 */
+    var warmStarted = false
+        internal set
     var positionError: Float? = null
         internal set
     var rotationError: Float? = null
@@ -42,6 +45,7 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     internal fun reset() {
         status = IKStatus.INACTIVE
         iterations = 0
+        warmStarted = false
         positionError = null
         rotationError = null
         requestedPositionError = null
@@ -80,6 +84,23 @@ class IKChain internal constructor(
     internal val solver: IKSolver
     internal val result: IKSolveResult
     internal val previousBend = Vector3f()
+    internal var bendStep = Long.MIN_VALUE
+    internal var corrections: IKCorrections? = null
+
+    /** 实验性热启动。适合连续跟踪，逐链启用。可在骨架所属线程切换。 */
+    var warmStart = false
+        set(value) {
+            if (!value) corrections = null
+            field = value
+        }
+
+    /** 瞬移、切换跟踪对象等不连续事件可主动丢弃历史，保留绑定和本步目标。 */
+    fun clearHistory() {
+        corrections = null
+        previousBend.zero()
+        bendStep = Long.MIN_VALUE
+    }
+
     internal val targetPosition = Vector3f()
     internal val targetRotation = Quaternionf()
     internal val pole = Vector3f()

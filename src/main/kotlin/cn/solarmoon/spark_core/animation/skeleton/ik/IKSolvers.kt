@@ -17,7 +17,10 @@ internal object SingleJointSolver : IKSolver {
 }
 
 internal object CCDSolver : IKSolver {
-    override fun solve(chain: IKChain, step: IKSolveContext) = refine(chain, step, step.settings.maxIterations)
+    override fun solve(chain: IKChain, step: IKSolveContext) {
+        step.tryWarmStart(chain)
+        refine(chain, step, step.settings.maxIterations)
+    }
 
     fun refine(chain: IKChain, step: IKSolveContext, budget: Int) {
         var previous = step.consider(chain)
@@ -40,14 +43,15 @@ internal object TwoBoneSolver : IKSolver {
         if (step.usePosition && chain.elbow >= 0) {
             step.limb.seed(chain)
             step.restoreBest(chain)
-            if (!step.reached() && step.settings.maxIterations > 1) {
-                // 受限坐标中，几何上最近的初值也可能卡在限位。保留基础姿态这条搜索路径。
-                step.start(chain)
-                CCDSolver.refine(chain, step, min(6, step.settings.maxIterations / 2))
-                step.restoreBest(chain)
-            }
         }
-        CCDSolver.solve(chain, step)
+        if (!step.tryWarmStart(chain) && step.usePosition && chain.elbow >= 0 &&
+            !step.reached() && step.settings.maxIterations > 1) {
+            // 受限坐标中，几何上最近的初值也可能卡在限位。保留基础姿态这条搜索路径。
+            step.start(chain)
+            CCDSolver.refine(chain, step, min(6, step.settings.maxIterations / 2))
+            step.restoreBest(chain)
+        }
+        CCDSolver.refine(chain, step, step.settings.maxIterations)
     }
 }
 

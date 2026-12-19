@@ -62,6 +62,14 @@ internal class IKSolveContext(
     val axis = AxisStep(this)
     val limb = TwoBoneStep(this)
 
+    private var stepNumber = 0L
+    private var canWarmStart = false
+
+    fun nextStep() {
+        stepNumber++
+        reset()
+    }
+
     fun reset() {
         contributions.fill(0)
         referenced.fill(false)
@@ -86,6 +94,8 @@ internal class IKSolveContext(
         bestScore = Float.POSITIVE_INFINITY
         bestPole = -1f
         bestDeviation = Float.POSITIVE_INFINITY
+        // 中断后，之前的弯曲面也不应影响新一次伸手。
+        if (chain.bendStep != stepNumber - 1) chain.previousBend.zero()
         start(chain)
         consider(chain)
         chain.solver.solve(chain, this)
@@ -101,7 +111,16 @@ internal class IKSolveContext(
             result.iterations >= settings.maxIterations -> IKStatus.ITERATION_LIMIT
             else -> IKStatus.STALLED
         }
-        if (chain.strategy == IKStrategy.TWO_BONE && usePosition) limb.remember(chain)
+        if (chain.strategy == IKStrategy.TWO_BONE && usePosition) {
+            limb.remember(chain)
+            chain.bendStep = stepNumber
+        }
+        // 冷启动得到的合法候选可在下一步继续尝试。热启动若仍未命中，下一步从动画重新搜索。
+        if (canWarmStart && (result.converged || !result.warmStarted) &&
+            (result.iterations > 1 || result.warmStarted)) {
+            val corrections = chain.corrections ?: IKCorrections(chain, skeleton).also { chain.corrections = it }
+            corrections.record(this, chain, active, stepNumber)
+        }
         for (i in chain.ancestry) referenced[i] = true
         for (i in chain.path) contributions[i] = active[i]
     }
@@ -135,6 +154,8 @@ internal class IKSolveContext(
         if (usePosition) goal.set(tip).lerp(chain.targetPosition, chain.positionWeight)
         if (useRotation) orientation.set(rotation).slerp(chain.targetRotation, chain.rotationWeight).normalize()
 
+        // 保留解析单关节、显式 pole 和带动画偏好代价的原有分支选择。
+        canWarmStart = chain.warmStart && !chain.hasPole && chain.strategy != IKStrategy.SINGLE
         // 末端自身的原地旋转只参与朝向。保留有下游杠杆的同枢轴扭转关节。
         var length = 0f
         var any = false
@@ -164,6 +185,7 @@ internal class IKSolveContext(
             active[i] = mask
             if (mask != 0) {
                 if (referenced[i]) return IKStatus.CONFLICT
+                if (weight < 1f) canWarmStart = false
                 any = true
             }
         }
@@ -171,10 +193,34 @@ internal class IKSolveContext(
         return if (any) null else IKStatus.NO_DOF
     }
 
-    fun start(chain: IKChain) {
-        for (i in chain.path) {
+    /** 只在解析解仍需迭代时试用旧修正。未通过本步评分时恢复原来的最佳候选。 */
+    fun tryWarmStart(chain: IKChain): Boolean {
+        val corrections = chain.corrections ?: return false
+        if (!canWarmStart || reached() || !corrections.matches(this, chain, active, stepNumber)) return false
+        start(chain, corrections)
+        val before = bestScore
+        // 位置按链长、朝向按 π 归一化。历史误差超过 10% 时不外推。
+        // 初值的误差范数须小于 5%，并至少比本步已有候选减半。最终仍用原始容差验收。
+        val residual = taskError()
+        if (residual <= sq(0.1f)) {
+            val threshold = minOf(before * sq(0.5f), sq(0.05f))
+            if (residual < threshold) consider(chain)
+            if (corrections.canPredict && !reached()) {
+                start(chain, corrections, true)
+                if (taskError() < minOf(residual, threshold)) consider(chain)
+            }
+        }
+        restoreBest(chain)
+        chain.result.warmStarted = bestScore < before
+        return chain.result.warmStarted
+    }
+
+    fun start(chain: IKChain, corrections: IKCorrections? = null, predict: Boolean = false) {
+        for (k in chain.path.indices) {
+            val i = chain.path[k]
             copyLocal(base, pose, i)
             if (active[i] != 0) {
+                corrections?.apply(pose, k, i, predict)
                 val axes = skeleton.nodes[i].joint.axes
                 val coordinates = pose.coordinates(i)
                 for (j in axes.indices) {
@@ -241,10 +287,15 @@ internal class IKSolveContext(
         return d
     }
 
-    /** 返回当前候选的分数，最优值按实际姿态另存。 */
-    fun consider(chain: IKChain): Float {
+    private fun taskError(): Float {
         var score = if (usePosition) tip.distanceSquared(goal) * invLength2 else 0f
         if (useRotation) score += sq(angle(rotation, orientation) / PI_F)
+        return score
+    }
+
+    /** 返回当前候选的分数，最优值按实际姿态另存。 */
+    fun consider(chain: IKChain): Float {
+        var score = taskError()
         var deviation = 0f
         for (i in chain.path) {
             if (active[i] == 0) continue

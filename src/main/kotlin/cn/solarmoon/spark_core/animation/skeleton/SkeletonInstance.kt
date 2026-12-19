@@ -56,7 +56,7 @@ class SkeletonInstance @JvmOverloads constructor(
         }
         queue.clear()
         basePose.root.identity()
-        step.reset()
+        step.nextStep()
     }
 
     /** 同一任务重复提交时更新参数，保留第一次提交的先后次序。 */
