@@ -84,7 +84,7 @@ interface IAnimatable<T> {
      * <p>
      * 由 {@link cn.solarmoon.spark_core.animation.anim.AnimController#tick} 每骨骼每帧直调。
      * 默认空实现；LivingEntity 覆写以接入头部朝向/睡觉姿态修正，
-     * 载具等可覆写以接入 IK 骨骼修正。
+     * 物理线程的整姿态处理与 IK 请使用 [AnimController.poseModifier]。
      *
      * @param bonePose 当前骨骼姿态（{@link BonePose#localTransform} 已更新为本帧动画值，
      *                 {@link BonePose#oLocalTransform} 为上帧值，可读取并覆写前者）

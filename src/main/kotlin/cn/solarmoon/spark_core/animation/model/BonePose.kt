@@ -93,10 +93,12 @@ class BonePose(
         return model.animatable.getWorldPositionMatrix(partialTicks.toFloat()).transformPosition(getSpaceBonePivot(offset, partialTicks))
     }
 
-    fun copy() = BonePose(model, name).apply {
-        this@apply.physicsTransform = this@BonePose.physicsTransform
-        this@apply.oLocalTransform = this@BonePose.oLocalTransform
-        this@apply.localTransform = this@BonePose.localTransform
+    internal fun copyFrom(source: BonePose) {
+        physicsTransform = source.physicsTransform
+        oLocalTransform = source.oLocalTransform
+        localTransform = source.localTransform
     }
+
+    fun copy() = BonePose(model, name).also { it.copyFrom(this) }
 
 }

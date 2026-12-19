@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.animation.AnimResourceKey
 import cn.solarmoon.spark_core.animation.CameraHelper
 import cn.solarmoon.spark_core.animation.IAnimatable
 import cn.solarmoon.spark_core.animation.anim.origin.OAnimationSet
+import cn.solarmoon.spark_core.animation.model.origin.OModel
 import cn.solarmoon.spark_core.animation.state.AnimStateMachine
 import cn.solarmoon.spark_core.animation.state.origin.OAnimStateMachineSet
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController
@@ -230,44 +231,105 @@ class AnimController(
         return KeyAnimData(pos.toVec3(), rot.toEuler().toVec3(), scale.toVec3())
     }
 
-    fun physTick() {
-        // ★ 无活跃动画时全跳过：层集合为空，无动画状态需推进，骨骼无需混合
-        if (!isPlayingAnim) {
-            if (speedChangeTime > 0) speedChangeTime--
-            else overallSpeed = 1.0f
-            return
-        }
+    /** 可选的整姿态处理器。物理线程在子步开始时读取，解绑会再提交一次原动画。 */
+    @Volatile var poseModifier: PoseModifier? = null
 
-        // 始终推进动画时间（保证进度正确）
-        layers.values.forEach { it.physicsTick(overallSpeed) }
+    /** 物理控制器依赖本步混合姿态时开启。视觉 LOD 仍可用于查询，但不再跳过采样。 */
+    @Volatile var requireFullPose = false
 
-        // 计算 LOD 等级（animLevel 在物理线程始终非 null）
-        val pos = animatable.getRenderPosition(0)
-        val fullDetailDist = animatable.modelController.model?.index?.fullDetailDistance ?: 24.0
-        lodLevel = CameraHelper.getLodLevel(animatable.animLevel!!, pos, fullDetailDist)
+    private var frame: PoseFrame? = null
+    private var subscribed: AnimScalars? = null
 
-        // LOD 降频：按 lodSkipIntervals 跳帧执行骨骼混合
-        // skipCounter 取模保持在 [0, skipInterval] 范围，防溢出
-        val skipInterval = lodSkipIntervals[lodLevel.coerceIn(0, 3)]
-        if (skipInterval > 0) {
-            skipCounter = (skipCounter + 1) % (skipInterval + 1)
-            if (skipCounter != 0) {
-                // 跳过本帧骨骼混合，但 speedChangeTime 仍需递减
-                if (speedChangeTime > 0) speedChangeTime--
-                else overallSpeed = 1.0f
+    /** 首次读取即订阅标量轨道。物理线程按子步复用，同一步多次查询不会反复执行表达式。 */
+    val scalars: AnimScalars
+        get() = subscribed ?: (frame?.scalars ?: AnimScalars().also { it.sample(layers.values) })
+            .also { subscribed = it }
+
+    /** 装配方可按 locator 所属骨骼取本步权重，直接使用模型默认值，无需创建单件的 IK 骨架。 */
+    fun ikWeight(name: String): Float {
+        val bone = animatable.modelController.model?.pose?.sourceOrigin?.getBone(name)
+        return scalars.ikWeight(name, bone?.ikWeight ?: 1f)
+    }
+
+    /** 查询实际的片段变换贡献，只有标量的条目不占用骨骼。 */
+    fun hasTransformContribution(name: String) = layers.values.any { it.hasTransformContribution(name) }
+
+    /** 本步模型 IK 接管的通道。位 0..2 表示 XYZ 平移，位 3..5 表示 XYZ 旋转。 */
+    fun ikContribution(name: String): Int {
+        val current = frame ?: return 0
+        val rig = current.ik?.rig ?: return 0
+        if (name !in current.model.pose.sourceOrigin.bones) return 0
+        return rig.contributedAxes(rig.skeleton.index(name))
+    }
+
+    fun physTick() = advancePose(null)
+
+    /** 同一子步只推进一次片段。无世界的宿主可传入已有的 LOD 等级。 */
+    internal fun advancePose(lod: Int?) {
+        try {
+            val modifier = poseModifier
+            val previous = frame
+            val playing = isPlayingAnim
+            if (!playing && modifier == null && previous == null) return
+            if (playing) layers.values.forEach { it.physicsTick(overallSpeed) }
+
+            val model = animatable.modelController.model
+            lodLevel = lod ?: animatable.animLevel?.let { level ->
+                CameraHelper.getLodLevel(level, animatable.getRenderPosition(0), model?.index?.fullDetailDistance ?: 24.0)
+            } ?: 0
+
+            val animations = if (modifier != null) OAnimationSet.getOrNull(animatable.animationSetKey) else null
+            val stale = modifier != null && model != null && OModel.ORIGINS[model.index] !== model.pose.sourceOrigin
+            val rebind = previous?.modifier !== modifier ||
+                previous != null && (previous.model !== model || previous.animations !== animations || stale)
+            if (rebind) {
+                previous?.release()
+                frame = null
+                subscribed?.clear()
+            }
+            val skip = lodSkipIntervals[lodLevel.coerceIn(0, 3)]
+            if (skip > 0 && !requireFullPose && !rebind) {
+                skipCounter = (skipCounter + 1) % (skip + 1)
+                // 最后一个片段退出时需清理上次的增量和标量，此后可能不再有活跃帧。
+                if (skipCounter != 0 && (!playing || isPlayingAnim)) return
+            }
+
+            subscribed?.sample(layers.values)
+            if (model == null) return
+            if (stale) {
+                // 原始模型已换代，旧实例在主线程重建前也不能继续提供上一步的物理目标。
+                if (previous != null && previous.model === model) {
+                    previous.samples.fill(KeyAnimData.IDENTITY)
+                    model.pose.commit(previous.samples)
+                }
                 return
             }
-        }
-
-        animatable.modelController.model?.let { model ->
-            for (bonePose in model.pose.bonePoseList) {
-                bonePose.updateInternal(blendBone(bonePose.name))
+            val pose = model.pose
+            val bones = pose.bonePoseList
+            val work = if (modifier != null) {
+                val current = frame ?: PoseFrame(model, subscribed ?: AnimScalars(), modifier, animations)
+                    .also { frame = it }
+                if (subscribed == null) current.scalars.sample(layers.values)
+                current
+            } else if (previous != null && previous.model === model) {
+                // 解绑后即使没有片段，也要用干净的基础姿态覆盖上一份修正。
+                previous
+            } else {
+                // 普通动画不创建骨架、工作区或标量容器。
+                if (playing) for (bone in bones) bone.updateInternal(blendBone(bone.name))
+                return
             }
-            // TODO(IK): 增加默认 null 的姿态处理器字段；整份姿态混合后在物理线程直调一次，供 IK 读写本步姿态，再整批提交供主线程发布。
+            for (i in bones.indices) {
+                work.samples[i] = if (playing) blendBone(bones[i].name) else KeyAnimData.IDENTITY
+            }
+            modifier?.modify(work)
+            if (model === animatable.modelController.model && model.pose.sourceOrigin === OModel.ORIGINS[model.index]) {
+                pose.commit(work.samples)
+            }
+        } finally {
+            if (speedChangeTime > 0) speedChangeTime--
+            else overallSpeed = 1.0f
         }
-
-        if (speedChangeTime > 0) speedChangeTime--
-        else overallSpeed = 1.0f
     }
 
     companion object {
@@ -284,12 +346,16 @@ class AnimController(
 
     fun tick() {
         // 绑定检查与状态机推进同在主线程：资源在这一 tick 之前已发布时，第一次点击/第一帧就能生效。
+        val models = animatable.modelController
+        if (poseModifier != null) {
+            val model = models.model
+            val origin = model?.let { OModel.ORIGINS[it.index] }
+            if (origin != null && model.pose.sourceOrigin !== origin) models.setModel(model.reloaded())
+        }
         val current = ensureBinding()
-        animatable.modelController.model?.let { model ->
-            for (bonePose in model.pose.bonePoseList) {
-                bonePose.setChanged()
-                animatable.onBoneUpdate(bonePose)
-            }
+        models.model?.pose?.let { pose ->
+            pose.publish()
+            for (bonePose in pose.bonePoseList) animatable.onBoneUpdate(bonePose)
         }
 
         layers.values.forEach { it.tick() }

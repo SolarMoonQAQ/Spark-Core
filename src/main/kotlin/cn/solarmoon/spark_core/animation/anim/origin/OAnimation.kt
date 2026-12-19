@@ -9,18 +9,26 @@ import net.minecraft.network.codec.StreamCodec
 /**
  * 单个动画，其中包括了该动画所需的所有骨骼变换
  */
-data class OAnimation(
+data class OAnimation @JvmOverloads constructor(
     val loop: Loop,
     val animationLength: Float,
     val bones: LinkedHashMap<String, OBoneAnimation>,
-    val timeline: LinkedHashMap<Float, List<JSMolangValue>>
+    val timeline: LinkedHashMap<Float, List<JSMolangValue>>,
+    val curves: LinkedHashMap<String, OScalarTrack> = linkedMapOf()
 ) {
+
+    /** 按资源提取权重轨道，避免每个子步重复扫描整份骨骼表。 */
+    internal val ikTracks = buildMap {
+        for ((name, bone) in bones) bone.ikWeight?.let { put(name, it) }
+    }
 
     init {
         bones.values.forEach { it.rootAnimation = this }
     }
 
     fun getBoneAnimation(name: String) = bones[name]
+
+    fun hasTransform(boneName: String): Boolean = bones[boneName]?.hasTransform == true
 
     companion object {
         @JvmStatic
@@ -55,7 +63,9 @@ data class OAnimation(
                 // 缺省回填空 map，语义等价于「不涉及任何骨骼的空动画」，权重恒 0、无副作用；
                 // 若仍用 fieldOf 则会整份动画文件解析失败（AnimationModule 直接丢弃该文件）。
                 OBoneAnimation.MAP_CODEC.optionalFieldOf("bones", LinkedHashMap()).forGetter { it.bones },
-                TIMELINE_CODEC.optionalFieldOf("timeline", LinkedHashMap()).forGetter { it.timeline }
+                TIMELINE_CODEC.optionalFieldOf("timeline", LinkedHashMap()).forGetter { it.timeline },
+                Codec.unboundedMap(Codec.STRING, OScalarTrack.CODEC).xmap({ LinkedHashMap(it) }, { it })
+                    .optionalFieldOf("curves", linkedMapOf()).forGetter { it.curves }
             ).apply(it, ::OAnimation)
         }
 
@@ -68,6 +78,7 @@ data class OAnimation(
             ByteBufCodecs.FLOAT, OAnimation::animationLength,
             OBoneAnimation.MAP_STREAM_CODEC, OAnimation::bones,
             ByteBufCodecs.map(::LinkedHashMap, ByteBufCodecs.FLOAT, JSMolangValue.STREAM_CODEC.apply(ByteBufCodecs.list())), OAnimation::timeline,
+            ByteBufCodecs.map(::LinkedHashMap, ByteBufCodecs.STRING_UTF8, OScalarTrack.STREAM_CODEC), OAnimation::curves,
             ::OAnimation
         )
 

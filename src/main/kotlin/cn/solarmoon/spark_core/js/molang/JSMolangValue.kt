@@ -25,7 +25,7 @@ value class JSMolangValue(val value: String) {
             }
         )
 
-        val STREAM_CODEC = ByteBufCodecs.BYTE_ARRAY.map({ JSMolangValue(it.toString()) }, { it.value.toByteArray() })
+        val STREAM_CODEC = ByteBufCodecs.BYTE_ARRAY.map({ JSMolangValue(it.decodeToString()) }, { it.value.encodeToByteArray() })
     }
 
 }

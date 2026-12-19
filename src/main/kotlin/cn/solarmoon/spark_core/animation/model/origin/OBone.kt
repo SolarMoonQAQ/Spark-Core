@@ -13,19 +13,22 @@ import org.joml.Matrix4f
 import java.util.*
 import kotlin.math.abs
 
-data class OBone(
+data class OBone @JvmOverloads constructor(
     val name: String,
     val parentName: String?, // parent相当于在顶部的变换，给到所有子类
     val pivot: Vec3,
     val rotation: Vec3,
     val locators: LinkedHashMap<String, OLocator>,
     val cubes: List<OCube>,
-    val mesh: OMesh? // 网格数据（可为null）
+    val mesh: OMesh?, // 网格数据（可为null）
+    /** 未声明动画覆盖时，该骨骼参与 IK 的默认权重。 */
+    val ikWeight: Float = 1f
 ) {
 
     lateinit var rootModel: OModel
 
     init {
+        require(ikWeight in 0f..1f) { "Bone $name has invalid ik_weight $ikWeight" }
         cubes.forEach { it.rootBone = this }
         mesh?.rootBone = this // 建立网格与骨骼的关联
         locators.forEach { it.value.bone = this }
@@ -203,9 +206,10 @@ data class OBone(
                 Vec3.CODEC.optionalFieldOf("rotation", Vec3.ZERO).forGetter { it.rotation },
                 OLocator.MAP_CODEC.optionalFieldOf("locators", linkedMapOf()).forGetter { it.locators },
                 OCube.LIST_CODEC.optionalFieldOf("cubes", arrayListOf()).forGetter { it.cubes },
-                OMesh.CODEC.optionalFieldOf("poly_mesh").forGetter { Optional.ofNullable(it.mesh) } // 网格数据
-            ).apply(it) { name, parent, pivot, rotation, locators, cubes, mesh ->
-                OBone(name, parent.orElse(null), pivot, rotation, LinkedHashMap(locators), ArrayList(cubes), mesh.orElse(null))
+                OMesh.CODEC.optionalFieldOf("poly_mesh").forGetter { Optional.ofNullable(it.mesh) },
+                Codec.floatRange(0f, 1f).optionalFieldOf("ik_weight", 1f).forGetter { it.ikWeight }
+            ).apply(it) { name, parent, pivot, rotation, locators, cubes, mesh, weight ->
+                OBone(name, parent.orElse(null), pivot, rotation, LinkedHashMap(locators), ArrayList(cubes), mesh.orElse(null), weight)
             }
         }
 
@@ -226,7 +230,7 @@ data class OBone(
                 val cubes = OCube.LIST_STREAM_CODEC.decode(buffer)
                 val mesh = ByteBufCodecs.optional(OMesh.STREAM_CODEC).decode(buffer).orElse(null)
                 
-                return OBone(name, parentName, pivot, rotation, locators, cubes, mesh)
+                return OBone(name, parentName, pivot, rotation, locators, cubes, mesh, buffer.readFloat())
             }
             
             override fun encode(buffer: FriendlyByteBuf, bone: OBone) {
@@ -237,6 +241,7 @@ data class OBone(
                 OLocator.MAP_STREAM_CODEC.encode(buffer, bone.locators)
                 OCube.LIST_STREAM_CODEC.encode(buffer, bone.cubes)
                 ByteBufCodecs.optional(OMesh.STREAM_CODEC).encode(buffer, Optional.ofNullable(bone.mesh))
+                buffer.writeFloat(bone.ikWeight)
             }
         }
 

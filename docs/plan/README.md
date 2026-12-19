@@ -33,6 +33,7 @@
 | [particle_collision_plan.md](已实现/particle_collision_plan.md) | `CollisionResolver` 接管位移积分（`ParticleEmitterInstance` 唯一调用点），`ParticleMotionCollision` 退化为参数写入器，`ParticleCollisionStats` 与 `/spark particle collision-stats` 已接；`CollisionResolverTest` 等与 `collision_test` 内容包齐备。剩客户端 12 场景、4000 并发基准与 `collision_drag` 标定 |
 | [pack_diagnostics_plan.md](已实现/pack_diagnostics_plan.md) | `pack/diagnostic/` 下 `PackIssue`、`PackFrame`、`SparkPackIssues`、`PackContentException`、`PackCodec`、`PackIssueNotifier` 与三个加载阶段事件齐备，四个入口已改用四值 `PackLoadContext`。P3 的可选项（JSON dump、服务端 issue 同步）未做，P4 消费方迁移不在本仓 |
 | [pack_worldgen_modules_plan.md](已实现/pack_worldgen_modules_plan.md) | `ServerDataRootModule` 的 `WorldgenModule`/`StructureModule`/`TagsModule`/`LootTableModule` 以 `SERVER_LOCAL_ONLY` 实现并注册，由 `SparkPackLoaderApplier` 的 `SERVER_DATA` 分支装配；`ServerDataRootModuleTest`（7 例）与 `SparkWorldgenPackGameTest` 通过。动态注册表与 loot table 的真实服务端生命周期验收待做 |
+| [skeleton_ik_plan.md](已实现/skeleton_ik_plan.md) | `SkeletonInstance` 支持手动骨架和模型绑定。单关节、Two-Bone、受限 CCD 共用 `IKSolveContext`。`AnimController` 已接入整姿态处理和标量采样，`IKPoseModifierTest` 与 `AssemblySkeletonTest` 分别覆盖模型和装配入口 |
 
 ## 进行中
 

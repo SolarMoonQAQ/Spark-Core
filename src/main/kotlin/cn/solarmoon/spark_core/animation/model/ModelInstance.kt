@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.animation.IAnimatable
 import cn.solarmoon.spark_core.animation.model.origin.OModel
 import cn.solarmoon.spark_core.animation.model.surface.ModelDecal
 import cn.solarmoon.spark_core.animation.model.surface.ModelDecalProjection
+import cn.solarmoon.spark_core.animation.skeleton.SkeletonInstance
 import net.minecraft.resources.ResourceLocation
 import java.util.UUID
 
@@ -15,6 +16,12 @@ class ModelInstance(
     val origin get() = OModel.getOrEmpty(index)
 
     val pose = ModelPose(this)
+
+    /** 与姿态同代的模型绑定。原始资源换代后由宿主重建实例。 */
+    val skeletonBinding get() = pose.sourceOrigin.skeletonBinding
+
+    /** 按需创建，仅由当前实例的姿态处理线程使用。 */
+    val skeleton by lazy { SkeletonInstance(skeletonBinding.skeleton) }
 
     var textureLocation: ResourceLocation = ResourceLocation.fromNamespaceAndPath(index.location.namespace, "textures/${index.type}/${index.location.path}.png")
 
@@ -56,6 +63,12 @@ class ModelInstance(
 
     /** 按插入顺序直接读取；仅在几何对象换代时重建网格，不借用动画姿态。 */
     internal fun decalValues(geometry: OModel): Collection<ModelDecal>? = currentDecals(geometry)?.values
+
+    /** 同索引模型资源换代时，在主线程保留贴图选择和已有贴花，重新绑定骨骼。 */
+    internal fun reloaded(): ModelInstance = ModelInstance(animatable, index).also { next ->
+        next.textureLocation = textureLocation
+        currentDecals(next.pose.sourceOrigin)?.forEach { (id, decal) -> next.addDecal(id, decal) }
+    }
 
     private fun currentDecals(geometry: OModel?): LinkedHashMap<UUID, ModelDecal>? {
         val entries = decals ?: return null

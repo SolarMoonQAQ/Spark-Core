@@ -94,7 +94,8 @@ class ModelModule: SparkPackModule {
                 bone.rotation.multiply(-1.0, -1.0, 1.0).toRadians(),
                 LinkedHashMap(locators),
                 ArrayList(cubes),
-                mesh
+                mesh,
+                bone.ikWeight
             )
         }
         OModel.ORIGINS[ModelIndex(pathSegments[0], id)] = OModel(coord.x, coord.y, LinkedHashMap(bones))

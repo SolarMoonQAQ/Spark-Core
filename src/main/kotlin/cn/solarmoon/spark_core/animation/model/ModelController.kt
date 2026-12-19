@@ -16,7 +16,7 @@ class ModelController(
     val animatable: IAnimatable<*>
 ) {
 
-    private var currentModel: ModelInstance? = ModelInstance(animatable, animatable.defaultModelIndex)
+    @Volatile private var currentModel: ModelInstance? = ModelInstance(animatable, animatable.defaultModelIndex)
 
     val originModel get() = OModel.getOrEmpty(model?.index)
 

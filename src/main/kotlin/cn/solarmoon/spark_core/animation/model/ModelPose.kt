@@ -1,18 +1,20 @@
 package cn.solarmoon.spark_core.animation.model
 
 import cn.solarmoon.spark_core.animation.anim.KeyAnimData
+import cn.solarmoon.spark_core.animation.model.origin.OModel
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.joml.Vector3f
 
-class ModelPose(
-    val model: ModelInstance
+class ModelPose private constructor(
+    val model: ModelInstance,
+    internal val sourceOrigin: OModel
 ) {
 
-    val bonePoses = hashMapOf<String, BonePose>()
+    /** 固定本份姿态的原始模型，避免资源重载时混用两套骨骼。 */
+    constructor(model: ModelInstance) : this(model, model.origin)
 
-    /** 构造姿态时的原始模型，用于识别资源重载后尚未同步的姿态。 */
-    internal val sourceOrigin = model.origin
+    val bonePoses = hashMapOf<String, BonePose>()
 
     /**
      * 骨骼姿态预缓存列表，与 [bonePoses] 存储相同的 BonePose 实例（同一引用），
@@ -34,10 +36,22 @@ class ModelPose(
 
     fun getBonePoseOrCreateEmpty(name: String) = bonePoses.getOrPut(name) { BonePose(model, name) }
 
-    /** 物理线程读取本子步混合结果。返回值只含动画增量。 */
+    /** 物理线程读取本子步最终的局部动画增量，已包含整姿态处理。 */
     fun getPhysicsLocalTransform(name: String): KeyAnimData? = bonePoses[name]?.physicsTransform
 
-    /** 物理线程按骨骼名共享动画增量。固定骨骼及源模型缺失的骨骼清除旧动画增量。 */
+    /** 只在提交引用时互斥，确保主线程读取完整的一帧。求解和用户回调都在锁外。 */
+    @Synchronized
+    internal fun commit(samples: Array<KeyAnimData>) {
+        for (i in bonePoseList.indices) bonePoseList[i].updateInternal(samples[i])
+    }
+
+    @Synchronized
+    internal fun publish() {
+        for (bone in bonePoseList) bone.setChanged()
+    }
+
+    /** 在同一物理线程按名共享源的最终姿态，不重复运行源处理器。固定、缺失骨骼清除旧增量。 */
+    @Synchronized
     fun copyPhysicsAnimationFrom(source: ModelPose, fixedBones: Set<String>) {
         for (bone in bonePoseList) {
             val sourceTransform = if (bone.name in fixedBones) null else source.getPhysicsLocalTransform(bone.name)
@@ -67,10 +81,11 @@ class ModelPose(
         return model.animatable.getWorldPositionMatrix(partialTicks.toFloat()).transformPosition(getSpaceLocator(name, offset, partialTicks))
     }
 
+    @Synchronized
     fun copy(): ModelPose {
-        val copy = ModelPose(model)
+        val copy = ModelPose(model, sourceOrigin)
         for ((key, value) in bonePoses) {
-            copy.bonePoses[key] = value.copy()
+            copy.getBonePoseOrCreateEmpty(key).copyFrom(value)
         }
         return copy
     }

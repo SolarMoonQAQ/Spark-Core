@@ -1,6 +1,5 @@
 package cn.solarmoon.spark_core.animation.anim
 
-import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.util.toQuaternionf
 import cn.solarmoon.spark_core.util.toVec3
 import org.joml.Quaternionf
@@ -21,7 +20,7 @@ class AnimLayer {
     var blendMode = BlendMode.OVERRIDE
 
     /**
-     * 本层所有动画所涉及的骨骼名缓存。
+     * 本层有变换贡献的骨骼名缓存，忽略只提供 IK 权重的条目。
      * <p>
      * null 表示缓存已失效，下次 getBoneWeight 调用时重建。
      * 由物理线程读写，动画加入或离开层时失效。
@@ -34,7 +33,9 @@ class AnimLayer {
         if (boneNames == null) {
             boneNames = HashSet(animations.size * 16)  // 预估容量减少 resize
             for (anim in animations) {
-                boneNames.addAll(anim.origin.bones.keys)  // bones 是 LinkedHashMap，取其 keySet
+                for ((name, track) in anim.origin.bones) {
+                    if (track.hasTransform) boneNames.add(name)
+                }
             }
             cachedBoneNames = boneNames
         }
@@ -44,10 +45,13 @@ class AnimLayer {
         // 恒返回 1.0f 时，层内分母（旧实现为全部实例权重和）与层权重不同源，参与实例会被压小或放大。
         var participatingWeight = 0f
         for (anim in animations) {
-            if (anim.origin.bones.containsKey(boneName)) participatingWeight += anim.currentWeight
+            if (anim.origin.hasTransform(boneName)) participatingWeight += anim.currentWeight
         }
         return participatingWeight.coerceAtMost(1f)
     }
+
+    /** 同一物理步内判定该层是否正在为骨骼提供变换。 */
+    fun hasTransformContribution(boneName: String): Boolean = getBoneWeight(boneName) > 0f
 
     val isPlaying get() = synchronized(animations) { animations.isNotEmpty() }
 
@@ -73,6 +77,7 @@ class AnimLayer {
         val scaleDelta = tmpScale.zero()
         animations.forEach {
             val boneData = it.origin.getBoneAnimation(boneName) ?: return@forEach
+            if (!boneData.hasTransform) return@forEach
             val w = it.currentWeight
             val time = it.typedTime
             pos.add(boneData.getAnimPosAt(time, it).mul(w))

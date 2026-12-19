@@ -7,15 +7,21 @@ import com.mojang.serialization.codecs.RecordCodecBuilder
 import net.minecraft.network.codec.ByteBufCodecs
 import net.minecraft.network.codec.StreamCodec
 import org.joml.Vector3f
+import java.util.Optional
 
 /**
  * 骨骼动画，是一个完整动画的一部分，是动画的最小单位，受animation制约和控制
  */
-data class OBoneAnimation(
+data class OBoneAnimation @JvmOverloads constructor(
     val rotation: LinkedHashMap<Float, OKeyFrame>,
     val position: LinkedHashMap<Float, OKeyFrame>,
-    val scale: LinkedHashMap<Float, OKeyFrame>
+    val scale: LinkedHashMap<Float, OKeyFrame>,
+    val ikWeight: OScalarTrack? = null
 ) {
+
+    /** 保留旧动画中空骨骼条目的默认变换。只有权重的条目不占用变换通道。 */
+    val hasTransform: Boolean
+        get() = ikWeight == null || rotation.isNotEmpty() || position.isNotEmpty() || scale.isNotEmpty()
 
     /**
      * 当前骨骼动画所从属的动画，会在动画加载时赋值，因此只要在世界内调用无需担心为null
@@ -86,15 +92,16 @@ data class OBoneAnimation(
 
     companion object {
         /** Blockbench 判断采样时间命中关键帧的容差，单位为秒。 */
-        private const val KEY_TIME_EPSILON = 1f / 1200f
+        internal const val KEY_TIME_EPSILON = 1f / 1200f
 
         @JvmStatic
         val CODEC: Codec<OBoneAnimation> = RecordCodecBuilder.create {
             it.group(
                 OKeyFrame.MAP_CODEC.optionalFieldOf("rotation", linkedMapOf()).forGetter { it.rotation },
                 OKeyFrame.MAP_CODEC.optionalFieldOf("position", linkedMapOf()).forGetter { it.position },
-                OKeyFrame.MAP_CODEC.optionalFieldOf("scale", linkedMapOf()).forGetter { it.scale }
-            ).apply(it, ::OBoneAnimation)
+                OKeyFrame.MAP_CODEC.optionalFieldOf("scale", linkedMapOf()).forGetter { it.scale },
+                OScalarTrack.CODEC.optionalFieldOf("ik_weight").forGetter { Optional.ofNullable(it.ikWeight) }
+            ).apply(it) { rot, pos, scale, weight -> OBoneAnimation(rot, pos, scale, weight.orElse(null)) }
         }
 
         @JvmStatic
@@ -105,8 +112,8 @@ data class OBoneAnimation(
             OKeyFrame.MAP_STREAM_CODEC, OBoneAnimation::rotation,
             OKeyFrame.MAP_STREAM_CODEC, OBoneAnimation::position,
             OKeyFrame.MAP_STREAM_CODEC, OBoneAnimation::scale,
-            ::OBoneAnimation
-        )
+            ByteBufCodecs.optional(OScalarTrack.STREAM_CODEC), { Optional.ofNullable(it.ikWeight) }
+        ) { rot, pos, scale, weight -> OBoneAnimation(rot, pos, scale, weight.orElse(null)) }
 
         @JvmStatic
         val MAP_STREAM_CODEC = ByteBufCodecs.map(

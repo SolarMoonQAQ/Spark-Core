@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
 import cn.solarmoon.spark_core.animation.model.ModelIndex
+import cn.solarmoon.spark_core.animation.model.ModelSkeletonBinding
 import cn.solarmoon.spark_core.animation.model.surface.SurfaceGeometry
 import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
@@ -18,6 +19,10 @@ data class OModel(
 ) {
     /** 按资源实例惰性提取；共享同一原始模型的实例复用静态表面数据。 */
     internal val surfaceGeometry by lazy { SurfaceGeometry.extract(this) }
+
+    /** 原始资源只共享骨架定义和模型换算规则，各模型实例单独持有求解姿态。 */
+    val skeletonBinding by lazy { ModelSkeletonBinding(this) }
+    val skeleton get() = skeletonBinding.skeleton
 
     val locators: LinkedHashMap<String, OLocator> = LinkedHashMap()
 
