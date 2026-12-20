@@ -8,7 +8,6 @@ import cn.solarmoon.spark_core.pack.diagnostic.PackContentException
 import cn.solarmoon.spark_core.pack.graph.SparkPackage
 import cn.solarmoon.spark_core.util.div
 import cn.solarmoon.spark_core.util.toRadians
-import com.google.gson.JsonElement
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.util.GsonHelper
@@ -50,8 +49,25 @@ class ModelModule: SparkPackModule {
         val texture = geometry.getAsJsonObject("description")
         val coord = Vector2i(GsonHelper.getAsInt(texture, "texture_width"), GsonHelper.getAsInt(texture, "texture_height"))
 
-        val bones = PackCodec.read(OBone.MAP_CODEC, bonesArray).mapValues { boneEntry ->
-            val bone = boneEntry.value
+        val bones = linkedMapOf<String, OBone>()
+        for (entry in bonesArray) {
+            // 在本次解析的 JSON 中分离网格，避免 OBone.CODEC 先按默认的 16×16 烘焙一次。
+            val rawMesh = if (entry.isJsonObject) entry.asJsonObject.remove("poly_mesh") else null
+            val bone = PackCodec.read(OBone.CODEC, entry)
+            val mesh = rawMesh?.let {
+                try {
+                    if (!it.isJsonObject) throw PackContentException(Component.literal("expected an object"))
+                    val data = it.asJsonObject
+                    data.addProperty("texture_width", coord.x)
+                    data.addProperty("texture_height", coord.y)
+                    PackCodec.read(OMesh.CODEC, data)
+                } catch (e: PackContentException) {
+                    throw PackContentException(Component.translatableWithFallback(
+                        "spark_core.pack.error.model_mesh", "Model %s, bone %s, poly_mesh %s",
+                        id.toString(), bone.name, e.userMessage
+                    ), e)
+                }
+            }
 
             // 应用长宽和修正到所有方块
             val cubes = bone.cubes.map { cube ->
@@ -68,18 +84,6 @@ class ModelModule: SparkPackModule {
                 )
             }.toMutableList()
             
-            // 解析mesh数据
-            val mesh = parseMeshFromBone(boneEntry.key, bonesArray, coord.x, coord.y)
-            mesh?.polygons?.forEachIndexed { faceIndex, polygon ->
-                if (!polygon.supportsConvexFan()) {
-                    throw PackContentException(Component.translatableWithFallback(
-                        "spark_core.pack.error.model_mesh_face",
-                        "Model %s, bone %s, poly_mesh face %s: expected a convex polygon with ordered vertices.",
-                        id.toString(), bone.name, faceIndex
-                    ))
-                }
-            }
-            
             val locators = bone.locators.mapValues { (_, value) ->
                 OLocator(
                     value.offset.div(16.0).multiply(-1.0, 1.0, 1.0),
@@ -87,7 +91,7 @@ class ModelModule: SparkPackModule {
                 )
             }
             
-            OBone(
+            bones[bone.name] = OBone(
                 bone.name,
                 bone.parentName,
                 bone.pivot.multiply(-1.0, 1.0, 1.0).div(16.0),
@@ -98,94 +102,9 @@ class ModelModule: SparkPackModule {
                 bone.ikWeight
             )
         }
-        OModel.ORIGINS[ModelIndex(pathSegments[0], id)] = OModel(coord.x, coord.y, LinkedHashMap(bones))
+        OModel.ORIGINS[ModelIndex(pathSegments[0], id)] = OModel(coord.x, coord.y, bones)
     }
     
-    /**
-     * 从骨骼JSON数据中解析mesh数据
-     * 
-     * @param boneName 骨骼名称
-     * @param bonesArray 骨骼数组JSON
-     * @param textureWidth 纹理宽度
-     * @param textureHeight 纹理高度
-     * @return 解析出的mesh（可为null）
-     */
-    private fun parseMeshFromBone(
-        boneName: String,
-        bonesArray: JsonElement,
-        textureWidth: Int,
-        textureHeight: Int
-    ): OMesh? {
-        // 查找对应骨骼的JSON数据
-        val boneJson = bonesArray.asJsonArray.firstOrNull { bone ->
-            bone.asJsonObject.get("name")?.asString == boneName
-        } ?: return null
-        
-        val boneObj = boneJson.asJsonObject
-        
-        // 检查是否有poly_mesh字段
-        val polyMeshElement = boneObj.get("poly_mesh")
-        if (polyMeshElement != null && polyMeshElement.isJsonObject) {
-            val polyMesh = polyMeshElement.asJsonObject
-            
-            // 解析mesh数据
-            val normalizedUvs = polyMesh.get("normalized_uvs")?.asBoolean ?: true
-            val positions = parseFloatArrayArray(polyMesh.get("positions"))
-            val normals = parseFloatArrayArray(polyMesh.get("normals"))
-            val uvs = parseFloatArrayArray(polyMesh.get("uvs"))
-            val polys = parseIntArrayArrayArray(polyMesh.get("polys"))
-            
-            // 构建OMesh
-            return OMesh.fromRawData(
-                normalizedUvs = normalizedUvs,
-                positions = positions,
-                normals = normals,
-                uvs = uvs,
-                polys = polys,
-                textureWidth = textureWidth,
-                textureHeight = textureHeight
-            )
-        }
-        
-        return null
-    }
-    
-    /**
-     * 解析浮点数二维数组 [[x, y, z], ...]
-     */
-    private fun parseFloatArrayArray(element: JsonElement?): List<List<Float>> {
-        if (element == null || !element.isJsonArray) return emptyList()
-        
-        return element.asJsonArray.map { innerElement ->
-            if (innerElement.isJsonArray) {
-                innerElement.asJsonArray.map { it.asFloat }
-            } else {
-                emptyList()
-            }
-        }
-    }
-    
-    /**
-     * 解析整数三维数组 [[[posIdx, normalIdx, uvIdx], ...], ...]
-     */
-    private fun parseIntArrayArrayArray(element: JsonElement?): List<List<List<Int>>> {
-        if (element == null || !element.isJsonArray) return emptyList()
-        
-        return element.asJsonArray.map { polyElement ->
-            if (polyElement.isJsonArray) {
-                polyElement.asJsonArray.map { vertexElement ->
-                    if (vertexElement.isJsonArray) {
-                        vertexElement.asJsonArray.map { it.asInt }
-                    } else {
-                        emptyList()
-                    }
-                }
-            } else {
-                emptyList()
-            }
-        }
-    }
-
     override fun onFinish(isClientSide: Boolean, fromServer: Boolean) {
         SparkCore.logger("模型加载器").info("\n\uD83D\uDEB6已加载模型\uD83D\uDEB6\n✅${OModel.ORIGINS.map { it.key }}\n")
     }

@@ -1,5 +1,6 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
+import cn.solarmoon.spark_core.animation.model.surface.unitOr
 import net.minecraft.world.phys.Vec2
 import net.minecraft.world.phys.Vec3
 
@@ -9,7 +10,7 @@ import net.minecraft.world.phys.Vec3
  * 
  * @property position 顶点位置（模型空间局部坐标）
  * @property normal 顶点法线（归一化）
- * @property uv 纹理坐标（已归一化到0-1范围）
+ * @property uv 纹理坐标（已归一化，保留越界平铺）
  */
 data class OMeshVertex(
     val position: Vec3,
@@ -46,30 +47,13 @@ data class OMeshVertex(
             textureHeight: Int,
             normalizedUvs: Boolean
         ): OMeshVertex {
-            // 应用与OCube相同的坐标转换：X轴取反，所有坐标除以16
-            val position = Vec3(
-                -rawPos.x / 16.0,  // X轴取反
-                rawPos.y / 16.0,    // Y轴不变
-                rawPos.z / 16.0     // Z轴不变
-            )
-
-            val normal = Vec3(
-                - rawNormal.x,
-                rawNormal.y,
-                rawNormal.z
-            ).normalize()
-            
-            // UV处理：根据normalizedUvs标志决定是否归一化
-            val uv = if (normalizedUvs) {
-                rawUv
-            } else {
-                Vec2(
-                    (rawUv.x / textureWidth.toDouble()).toFloat(),
-                    (rawUv.y / textureHeight.toDouble()).toFloat()
-                )
-            }
-            
-            return OMeshVertex(position, normal, uv)
+            require(textureWidth > 0 && textureHeight > 0) { "texture dimensions must be positive" }
+            val position = rawPos.multiply(-1.0, 1.0, 1.0).scale(1.0 / 16.0)
+            // 文件法线使用基岩版坐标。Meshy 的局部法线在收集完同骨骼的相邻面后修正。
+            val normal = rawNormal.multiply(-1.0, 1.0, 1.0).unitOr(Vec3.ZERO)
+            val u = if (normalizedUvs) rawUv.x else rawUv.x / textureWidth
+            val v = if (normalizedUvs) rawUv.y else rawUv.y / textureHeight
+            return OMeshVertex(position, normal, Vec2(u, 1f - v))
         }
     }
 }

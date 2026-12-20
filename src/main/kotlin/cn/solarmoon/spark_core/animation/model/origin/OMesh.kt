@@ -1,10 +1,9 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
 import cn.solarmoon.spark_core.util.SerializeHelper
-import cn.solarmoon.spark_core.animation.CameraHelper
+import com.mojang.datafixers.util.Either
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.serialization.Codec
-import com.mojang.serialization.codecs.RecordCodecBuilder
 import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.network.codec.ByteBufCodecs
 import net.minecraft.network.codec.StreamCodec
@@ -52,9 +51,7 @@ data class OMesh(
 
     /** 用于渲染顶点的临时变量，避免大量新建对象 */
     private val tmpPos = Vector3f()
-    private val tmpFinalNormalM3 = Matrix3f()
     private val tmpNormal = Vector3f()
-    private val tmpBoneM4 = Matrix4f()
 
     /**
      * 渲染网格到顶点缓冲区
@@ -82,76 +79,23 @@ data class OMesh(
         force: Boolean = false,
         skipAcceleration: Boolean = false
     ) {
-        tmpBoneM4.set(matrix4f)
-        tmpFinalNormalM3.set(normal3f)
-        
-        // 计算矩阵缩放因子用于面剔除
-        val m = tmpBoneM4
-        val lenSqX = m.m00() * m.m00() + m.m10() * m.m10() + m.m20() * m.m20()
-        val lenSqY = m.m01() * m.m01() + m.m11() * m.m11() + m.m21() * m.m21()
-        val lenSqZ = m.m02() * m.m02() + m.m12() * m.m12() + m.m22() * m.m22()
-        val maxScaleSq = maxOf(lenSqX, lenSqY, lenSqZ)
-        
-        if (maxScaleSq == 0f) return // 不渲染0尺寸的网格
-        
-        // 渲染每个多边形
+        if (matrix4f.m00() == 0f && matrix4f.m01() == 0f && matrix4f.m02() == 0f &&
+            matrix4f.m10() == 0f && matrix4f.m11() == 0f && matrix4f.m12() == 0f &&
+            matrix4f.m20() == 0f && matrix4f.m21() == 0f && matrix4f.m22() == 0f) return
+
         for (polygon in polygons) {
-            val vertexNormal = polygon.vertices.firstOrNull()?.normal ?: continue
-            tmpFinalNormalM3.transform(
-                vertexNormal.x.toFloat(),
-                vertexNormal.y.toFloat(),
-                vertexNormal.z.toFloat(),
-                tmpNormal
-            )
-            tmpNormal.normalize()
-//            // 1. 面剔除检查
-//            // 计算视图空间法线（使用第一个顶点的法线）
-//            if (polygon.vertices.isNotEmpty()) {
-//                // 检测是否为正交投影 (GUI/Inventory)
-//                if (RenderSystem.getModelViewMatrix().m32() != 0f) {
-//                    // 正交模式：视线是平行的
-//                    // 在 View Space 中，相机看向 -Z 方向
-//                    // 法线在 Z 轴上的投影直接反映了它是否面向屏幕
-//                    if (-tmpNormal.z >= 0f) {
-//                        continue // 面背对相机，剔除
-//                    }
-//                } else {
-//                    // 透视模式：使用缓存的多边形中心
-//                    // 将中心点转换到 View Space
-//                    val centerPos = tmpBoneM4.transformPosition(
-//                        polygon.center.x.toFloat(),
-//                        polygon.center.y.toFloat(),
-//                        polygon.center.z.toFloat(),
-//                        tmpPos
-//                    )
-//                    val camDisSqr = centerPos.lengthSquared() // 记录相机距离
-//                    centerPos.normalize() // 归一化以便于衡量面投影面积变化
-//
-//                    // 计算视线向量 (也就是 centerPos 自身) 与法线的点积
-//                    val dotProduct = centerPos.x() * tmpNormal.x +
-//                            centerPos.y() * tmpNormal.y +
-//                            centerPos.z() * tmpNormal.z
-//
-//                    // 如果点积 >= 0，说明面背对相机，剔除
-//                    if (dotProduct >= 0f) {
-//                        continue
-//                    }
-//
-//                    // 剔除过小的面（基于投影面积）
-//                    val polygonSize = polygon.vertices.maxOfOrNull { v1 ->
-//                        polygon.vertices.maxOfOrNull { v2 ->
-//                            v1.position.distanceTo(v2.position).toFloat()
-//                        } ?: 0f
-//                    } ?: 0f
-//
-//                    val thresholdSq = getCurrentThresholdSq()
-//                    if (-dotProduct * polygonSize * polygonSize * maxScaleSq / camDisSqr < thresholdSq) {
-//                        continue // 面太小，剔除
-//                    }
-//                }
-//            }
-            // 2. 渲染多边形顶点
             polygon.forEachRenderQuadVertex { vertex ->
+                // 每个面角都有自己的法线。非均匀缩放后重归一化，奇异变换下避免提交 NaN。
+                val n = vertex.normal
+                normal3f.transform(n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), tmpNormal)
+                val lengthSq = tmpNormal.lengthSquared()
+                if (lengthSq > 0f && lengthSq.isFinite()) {
+                    tmpNormal.normalize()
+                } else {
+                    val fallback = polygon.faceNormal
+                    tmpNormal.set(fallback.x.toFloat(), fallback.y.toFloat(), fallback.z.toFloat())
+                }
+
                 // 变换顶点位置
                 val worldPos = matrix4f.transformPosition(
                     vertex.position.x.toFloat(),
@@ -169,37 +113,6 @@ data class OMesh(
                 )
             }
         }
-    }
-    
-    /**
-     * 检查多边形是否应该被剔除
-     * 
-     * @return true表示应该剔除，false表示应该渲染
-     */
-    @OnlyIn(Dist.CLIENT)
-    private fun shouldCullPolygon(
-        polygon: OMeshPolygon,
-        matrix4f: Matrix4f,
-        normal3f: Matrix3f,
-        maxScaleSq: Float
-    ): Boolean {
-        
-
-        
-        return false
-    }
-    
-    /**
-     * 获取当前基于FOV的像素尺寸阈值
-     */
-    @OnlyIn(Dist.CLIENT)
-    private fun getCurrentThresholdSq(): Float {
-        val threshold = 1 // 面积小于1像素时不渲染
-        val fov = CameraHelper.fov // 垂直FOV，单位度
-        val tanHalfFov = kotlin.math.tan(Math.toRadians(fov / 2.0)).toFloat()
-        val screenHeight = CameraHelper.screenHeight
-        val factor = (threshold * 2 * tanHalfFov) / screenHeight
-        return factor * factor
     }
     
     companion object {
@@ -223,50 +136,14 @@ data class OMesh(
             polys: List<List<List<Int>>>,
             textureWidth: Int,
             textureHeight: Int
-        ): OMesh {
-            val polygons = polys.map { polyIndices ->
-                OMeshPolygon.fromRawIndices(
-                    polyIndices = polyIndices,
-                    positions = positions,
-                    normals = normals,
-                    uvs = uvs,
-                    textureWidth = textureWidth,
-                    textureHeight = textureHeight,
-                    normalizedUvs = normalizedUvs
-                )
-            }
-            
-            return OMesh(normalizedUvs, textureWidth, textureHeight, polygons)
-        }
-        
-        /**
-         * Codec用于JSON序列化/反序列化
-         * 对应基岩版模型的poly_mesh字段格式
-         */
+        ): OMesh = MeshData(
+            normalizedUvs, textureWidth, textureHeight, positions, normals, uvs, Either.left(polys)
+        ).bake()
+
+        /** JSON 使用带索引的原始坐标，网络同步使用已烘焙的面角。 */
         @JvmStatic
-        val CODEC: Codec<OMesh> = RecordCodecBuilder.create { instance ->
-            instance.group(
-                Codec.BOOL.optionalFieldOf("normalized_uvs", true).forGetter { it.normalizedUvs },
-                Codec.INT.optionalFieldOf("texture_width", 16).forGetter { it.textureWidth },
-                Codec.INT.optionalFieldOf("texture_height", 16).forGetter { it.textureHeight },
-                Codec.list(Codec.list(Codec.FLOAT)).optionalFieldOf("positions", emptyList()).forGetter { emptyList() },
-                Codec.list(Codec.list(Codec.FLOAT)).optionalFieldOf("normals", emptyList()).forGetter { emptyList() },
-                Codec.list(Codec.list(Codec.FLOAT)).optionalFieldOf("uvs", emptyList()).forGetter { emptyList() },
-                Codec.list(Codec.list(Codec.list(Codec.INT))).optionalFieldOf("polys", emptyList()).forGetter { emptyList() }
-            ).apply(instance) { normalizedUvs, textureWidth, textureHeight, positions, normals, uvs, polys ->
-                // 使用fromRawData方法构建OMesh实例
-                fromRawData(
-                    normalizedUvs = normalizedUvs,
-                    positions = positions,
-                    normals = normals,
-                    uvs = uvs,
-                    polys = polys,
-                    textureWidth = textureWidth,
-                    textureHeight = textureHeight
-                )
-            }
-        }
-        
+        val CODEC: Codec<OMesh> = MeshData.CODEC
+
         /**
          * StreamCodec用于网络同步
          */

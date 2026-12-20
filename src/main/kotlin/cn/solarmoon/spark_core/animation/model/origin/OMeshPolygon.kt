@@ -1,5 +1,6 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
+import cn.solarmoon.spark_core.animation.model.surface.unitOr
 import net.minecraft.world.phys.Vec2
 import net.minecraft.world.phys.Vec3
 
@@ -67,22 +68,18 @@ data class OMeshPolygon(
             .scale(1.0 / vertices.size)
     }
     
-    /**
-     * 计算面法线（备用，当顶点法线失效时使用）
-     * 使用前三个顶点计算多边形面的法线
-     */
-    val faceNormal: Vec3 by lazy {
-        if (vertices.size >= 3) {
-            val v0 = vertices[0].position
-            val v1 = vertices[1].position
-            val v2 = vertices[2].position
-            v1.subtract(v0).cross(v2.subtract(v0)).normalize()
-        } else {
-            // 默认向上法线
-            Vec3(0.0, 1.0, 0.0)
+    /** Meshy 每个面只贡献一次未归一化的叉积，前三点共线时使用同一扇形内的有效三角形。 */
+    internal fun areaVector(): Vec3 {
+        forEachFanTriangle { _, a, b, c ->
+            val cross = b.position.subtract(a.position).cross(c.position.subtract(a.position))
+            if (cross.lengthSqr() > 0.0) return cross
         }
+        return Vec3.ZERO
     }
-    
+
+    /** 仅在文件法线无效时兜底，退化面在加载时跳过。 */
+    val faceNormal: Vec3 by lazy { areaVector().unitOr(Vec3(0.0, 1.0, 0.0)) }
+
     /**
      * 检查多边形是否为三角形
      */
@@ -115,31 +112,35 @@ data class OMeshPolygon(
             textureHeight: Int,
             normalizedUvs: Boolean
         ): OMeshPolygon {
-            val vertices = polyIndices.map { indices ->
+            require(polyIndices.size in 2..Byte.MAX_VALUE.toInt()) { "invalid corner count ${polyIndices.size}" }
+            // Meshy 用 A 补齐 ABC 和 AB，其他导出器也可能用 C 补齐 ABC。只折叠完全一致的角点。
+            var count = polyIndices.size
+            while (count > 2 && (polyIndices[count - 1] == polyIndices.first() ||
+                        polyIndices[count - 1] == polyIndices[count - 2])) count--
+
+            val vertices = List(count) { corner ->
+                val indices = polyIndices[corner]
+                require(indices.size == 3) { "corner $corner requires [position, normal, uv]" }
                 val (posIdx, normalIdx, uvIdx) = indices
-                
+                val pos = positions.vector(posIdx, 3, "positions", corner)
+                val uv = uvs.vector(uvIdx, 2, "uvs", corner)
+                val normal = if (normals.isEmpty() && normalIdx == 0) Vec3.ZERO
+                    else normals.vector(normalIdx, 3, "normals", corner).toVec3()
                 OMeshVertex.fromRawData(
-                    rawPos = Vec3(
-                        positions[posIdx][0].toDouble(),
-                        positions[posIdx][1].toDouble(),
-                        positions[posIdx][2].toDouble()
-                    ),
-                    rawNormal = Vec3(
-                        normals[normalIdx][0].toDouble(),
-                        normals[normalIdx][1].toDouble(),
-                        normals[normalIdx][2].toDouble()
-                    ),
-                    rawUv = Vec2(
-                        uvs[uvIdx][0],
-                        uvs[uvIdx][1]
-                    ),
-                    textureWidth = textureWidth,
-                    textureHeight = textureHeight,
-                    normalizedUvs = normalizedUvs
+                    pos.toVec3(), normal, Vec2(uv[0], uv[1]), textureWidth, textureHeight, normalizedUvs
                 )
             }
-            
             return OMeshPolygon(vertices)
         }
+
+        private fun List<List<Float>>.vector(index: Int, size: Int, field: String, corner: Int): List<Float> {
+            val values = getOrNull(index)
+            require(values != null && values.size == size && values.all { it.isFinite() }) {
+                "corner $corner has invalid $field[$index], expected $size finite values"
+            }
+            return values
+        }
+
+        private fun List<Float>.toVec3() = Vec3(this[0].toDouble(), this[1].toDouble(), this[2].toDouble())
     }
 }
