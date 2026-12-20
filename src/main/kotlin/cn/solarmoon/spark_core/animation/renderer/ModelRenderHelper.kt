@@ -29,21 +29,26 @@ fun OBone.render(
     force: Boolean = false,
     skipAcceleration: Boolean = false // 是否跳过 AR/Sodium 加速管线（用于FBO等需要立即提交顶点的场景）
 ) {
-    if (!isVisibleAt(pose, partialTick)) return
+    val position: Matrix4f
+    val normal: Matrix3f
+    if (pose.sourceOrigin.getBone(name) === this) {
+        val cached = pose.renderTransform(this, partialTick) ?: return
+        position = cached.position
+        normal = cached.normal
+    } else {
+        // 外部传入的同名骨骼可能使用不同的父链，不能复用当前姿态的矩阵。
+        if (!isVisibleAt(pose, partialTick)) return
+        position = applyTransformWithParents(pose, tmpM4.identity(), partialTick)
+        normal = applyNormalTransformWithParents(pose, tmpM3.identity(), partialTick)
+    }
 
-    tmpM4.identity()
-    tmpM3.identity()
-    applyTransformWithParents(pose, tmpM4, partialTick)
-    applyNormalTransformWithParents(pose, tmpM3, partialTick)
-
-    // AR / Sodium 骨骼级路径需要合并 PoseStack 上已有的实体世界变换
-    // 回退路径通过 poseStack.mulPose(tmpM4) 自然合并，但AR/Sodium跳过了PoseStack，
-    // 必须手动合成：worldTransform = entityPose × boneLocal
+    // 同一份姿态可用于多个刚体或履带节，外部变换始终在提交时组合。
     val poseEntry = poseStack.last()
-    val worldM4 = Matrix4f(poseEntry.pose()).mul(tmpM4)
-    val worldM3 = Matrix3f(poseEntry.normal()).mul(tmpM3)
+    val worldM4 = Matrix4f(poseEntry.pose()).mul(position)
+    val worldM3 = Matrix3f(poseEntry.normal()).mul(normal)
 
-    if (!skipAcceleration && ARCompat.IS_LOADED && ARCompat.renderBoneWithAR(
+    // AR 烘焙时会过滤无 UV 面，强制绘制必须走保留全部面的路径。
+    if (!force && !skipAcceleration && ARCompat.IS_LOADED && ARCompat.renderBoneWithAR(
             this, worldM4, worldM3, buffer, packedLight, packedOverlay, color
         )
     ) {
@@ -60,7 +65,7 @@ fun OBone.render(
 
     // 回退：逐个cube渲染（含ARCubeRenderer的cube级加速 + 传统立即模式）
     poseStack.pushPose()
-    poseStack.mulPose(tmpM4)
+    poseStack.mulPose(position)
     for (cube in cubes) {
         cube.renderVertexes(
             poseStack,

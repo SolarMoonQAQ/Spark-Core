@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.model.origin
 
 import cn.solarmoon.spark_core.animation.model.ModelPose
+import cn.solarmoon.spark_core.animation.model.hidesBone
 import cn.solarmoon.spark_core.util.SerializeHelper
 import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
@@ -11,7 +12,6 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3f
 import org.joml.Matrix4f
 import java.util.*
-import kotlin.math.abs
 
 data class OBone @JvmOverloads constructor(
     val name: String,
@@ -63,7 +63,7 @@ data class OBone @JvmOverloads constructor(
         while (bone != null) {
             if (remaining-- == 0) return false
             val scale = pose.bonePoses[bone.name]?.getLocalScale(partialTick) ?: return false
-            if (abs(scale.x) < 0.001 && abs(scale.y) < 0.001 && abs(scale.z) < 0.001) return false
+            if (scale.hidesBone()) return false
             bone = bone.getParent()
         }
         return true

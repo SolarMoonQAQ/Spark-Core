@@ -6,17 +6,35 @@ import cn.solarmoon.spark_core.util.rotLerp
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
 import org.joml.Vector3f
+import kotlin.math.abs
+
+internal fun Vec3.hidesBone() = abs(x) < 0.001 && abs(y) < 0.001 && abs(z) < 0.001
 
 class BonePose(
     val model: ModelInstance,
     val name: String
 ) {
 
+    // 同一 ModelInstance 可以有多份姿态快照，变更只通知实际持有这根骨骼的姿态。
+    private var owner: ModelPose? = null
+
+    internal constructor(owner: ModelPose, name: String) : this(owner.model, name) {
+        this.owner = owner
+    }
+
     internal var physicsTransform = KeyAnimData.IDENTITY
         private set
 
     internal var oLocalTransform = KeyAnimData.IDENTITY
+        set(value) {
+            field = value
+            owner?.invalidateRenderPose()
+        }
     internal var localTransform = KeyAnimData.IDENTITY
+        set(value) {
+            field = value
+            owner?.invalidateRenderPose()
+        }
 
     /**
      * 物理线程写入当前混合姿态，供同一步读取。渲染样本由主线程通过 [setChanged] 发布。
@@ -49,11 +67,15 @@ class BonePose(
     }
 
     /** 使用调用方已校验的骨骼定义，避免与采样期间换代的模型资源混用。 */
-    internal fun getLocalTransformMatrix(bone: OBone, partialTicks: Number) = Matrix4f().apply {
+    internal fun getLocalTransformMatrix(bone: OBone, partialTicks: Number) =
+        writeLocalTransform(bone, partialTicks, getLocalScale(partialTicks), Matrix4f())
+
+    internal fun writeLocalTransform(bone: OBone, partialTicks: Number, scale: Vec3, dest: Matrix4f) = dest.apply {
+        identity()
         translate(bone.pivot.toVector3f())
         translate(getLocalPosition(partialTicks).toVector3f())
         rotateZYX(getLocalRotation(partialTicks).add(bone.rotation).toVector3f())
-        scale(getLocalScale(partialTicks).toVector3f())
+        scale(scale.x.toFloat(), scale.y.toFloat(), scale.z.toFloat())
         translate(bone.pivot.toVector3f().negate())
     }
 

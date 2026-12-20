@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.model
 
 import cn.solarmoon.spark_core.animation.anim.KeyAnimData
+import cn.solarmoon.spark_core.animation.model.origin.OBone
 import cn.solarmoon.spark_core.animation.model.origin.OModel
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4f
@@ -22,10 +23,22 @@ class ModelPose private constructor(
      */
     val bonePoseList: List<BonePose>
 
+    // 仅渲染线程按需创建。服务端、物理采样和姿态副本不共享渲染矩阵。
+    private var renderCache: RenderPoseCache? = null
+
+    internal fun renderTransform(bone: OBone, partialTick: Float): RenderPoseCache.Transform? {
+        val cache = renderCache ?: RenderPoseCache().also { renderCache = it }
+        return cache.resolve(this, bone, partialTick)
+    }
+
+    internal fun invalidateRenderPose() {
+        renderCache?.invalidate()
+    }
+
     init {
         val entries = ArrayList<BonePose>(sourceOrigin.bones.size)
         for (bone in sourceOrigin.bones.values) {
-            val pose = BonePose(model, bone.name)
+            val pose = BonePose(this, bone.name)
             bonePoses[bone.name] = pose
             entries.add(pose)
         }
@@ -34,7 +47,7 @@ class ModelPose private constructor(
 
     fun getBonePose(name: String) = bonePoses[name]!! // 理论上骨骼组创建时已经根据当前origin获取了所有骨骼，所以不存在不存在的骨骼
 
-    fun getBonePoseOrCreateEmpty(name: String) = bonePoses.getOrPut(name) { BonePose(model, name) }
+    fun getBonePoseOrCreateEmpty(name: String) = bonePoses.getOrPut(name) { BonePose(this, name) }
 
     /** 物理线程读取本子步最终的局部动画增量，已包含整姿态处理。 */
     fun getPhysicsLocalTransform(name: String): KeyAnimData? = bonePoses[name]?.physicsTransform

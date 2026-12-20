@@ -153,7 +153,7 @@ data class OCube(
         force: Boolean = false,
         skipAcceleration: Boolean = false
     ) {
-        if (!skipAcceleration && ARCompat.IS_LOADED && ARCompat.renderCubeWithAR(
+        if (!force && !skipAcceleration && ARCompat.IS_LOADED && ARCompat.renderCubeWithAR(
                 this, poseStack, buffer, packedLight, packedOverlay, color
             )
         ) return // 优先使用加速渲染管线绘制
