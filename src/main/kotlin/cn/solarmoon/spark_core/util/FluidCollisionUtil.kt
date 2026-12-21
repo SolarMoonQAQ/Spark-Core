@@ -52,7 +52,7 @@ object FluidCollisionUtil {
         for (fluid: Fluid in registry) {
             val id = registry.getId(fluid)
             if (id !in 0..<size) continue
-            arr[id] = fluid.builtInRegistryHolder().getData(FluidPhysicsDataMaps.FLUID_PHYSICS_DATA)
+            arr[id] = FluidPhysicsDataMaps.getData(fluid)
                 ?: FluidPhysicsData.DEFAULT
         }
         return arr

@@ -1,6 +1,5 @@
 package cn.solarmoon.spark_core.physics.body
 
-import cn.solarmoon.spark_core.animation.IAnimatable
 import cn.solarmoon.spark_core.api.physicsLevel
 import cn.solarmoon.spark_core.physics.PhysicsHost
 import cn.solarmoon.spark_core.physics.toBVector3f
@@ -10,7 +9,6 @@ import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.objects.PhysicsRigidBody
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
-import org.joml.Quaternionf
 import org.joml.Vector3f
 
 
@@ -90,45 +88,6 @@ fun PhysicsCollisionObject.onPrePhysicsTick(handler: (PhysicsBodyEvent.PhysicsTi
 fun PhysicsCollisionObject.onPostPhysicsTick(handler: (PhysicsBodyEvent.PhysicsTick.Post) -> Unit): Subscription {
     return onEvent<PhysicsBodyEvent.PhysicsTick.Post> { event ->
         handler(event)
-    }
-}
-
-/**
- * 绑定到指定骨骼的枢轴点
- *
- * 此处为运动学绑定，会一直紧贴在指定骨骼上
- */
-fun PhysicsRigidBody.attachToBone(owner: IAnimatable<*>, boneName: String, offset: Vector3f = Vector3f()) {
-    detach()
-    subs[this] = onEvent<PhysicsBodyEvent.Tick> { // 动画在物理线程运行所以频率和其一致
-        owner.modelController.model?.pose?.getBonePose(boneName)?.let { pose ->
-            val ma = pose.getWorldBonePivotMatrix()
-            ma.translate(offset)
-            // 这里刻意保持 float：源矩阵是 joml Matrix4f，绝对平移量在取出时就已经是 float 精度，
-            // 改用 Dp 写入不会增加任何精度，只会多一次 Vec3d 分配（见文档 §4.4）
-            setPhysicsLocation(ma.transformPosition(Vector3f()).toBVector3f())
-            setPhysicsRotation(ma.getUnnormalizedRotation(Quaternionf()).toBQuaternion())
-            setPhysicsScale(ma.getScale(Vector3f()).toBVector3f())
-        }
-    }
-}
-
-/**
- * 绑定到指定骨骼的locator
- *
- * 此处为运动学绑定，会一直紧贴在指定骨骼上
- */
-fun PhysicsRigidBody.attachToLocator(owner: IAnimatable<*>, locatorName: String, offset: Vector3f = Vector3f()) {
-    detach()
-    subs[this] = onEvent<PhysicsBodyEvent.PhysicsTick.Pre> {
-        owner.modelController.model?.pose?.let { pose ->
-            val ma = pose.getWorldBoneLocatorMatrix(locatorName)
-            ma.translate(offset)
-            // 同 attachToBone：源矩阵是 Matrix4f，改 Dp 无精度收益
-            setPhysicsLocation(ma.transformPosition(Vector3f()).toBVector3f())
-            setPhysicsRotation(ma.getUnnormalizedRotation(Quaternionf()).toBQuaternion())
-            setPhysicsScale(ma.getScale(Vector3f()).toBVector3f())
-        }
     }
 }
 

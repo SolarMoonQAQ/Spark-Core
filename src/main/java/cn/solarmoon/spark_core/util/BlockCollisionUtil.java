@@ -2,10 +2,11 @@ package cn.solarmoon.spark_core.util;
 
 import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsData;
 import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsDataMaps;
+import cn.solarmoon.spark_core.mixin.accessor.BlockBehaviourAccessor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -43,7 +44,10 @@ public class BlockCollisionUtil {
      */
     public static boolean hasCollision(BlockState state) {
         Block block = state.getBlock();
-        return COLLISION_CACHE.computeIfAbsent(block, b -> b.hasCollision);
+        // hasCollision 是 BlockBehaviour 的 protected final 字段；1.20.1 由 Mixin accessor 读取，
+        // 判据与 1.21.1 的 public AT 版本一致（只看属性标志，不构建 VoxelShape，也不依赖方块上下文）。
+        return COLLISION_CACHE.computeIfAbsent(block, b ->
+                ((BlockBehaviourAccessor) b).sparkCore$hasCollision());
     }
 
     /**
@@ -55,7 +59,7 @@ public class BlockCollisionUtil {
         Block block = state.getBlock();
         // 用 ConcurrentHashMap.computeIfAbsent —— 线程安全，仅第一次走 DataMap
         return PHYSICS_CACHE.computeIfAbsent(block, b -> {
-            BlockPhysicsData data = b.builtInRegistryHolder().getData(BlockPhysicsDataMaps.BLOCK_PHYSICS_DATA);
+            BlockPhysicsData data = BlockPhysicsDataMaps.getData(b);
             return data != null ? data : DEFAULT_DATA;
         });
     }
@@ -91,7 +95,7 @@ public class BlockCollisionUtil {
      * @param pos 方块的**世界坐标**（用于查询上方是否有流体/雨水）
      * @return 最终滑动系数 [0, 1]
      */
-    public static float calcSlip(BlockPhysicsData data, ChunkAccess chunk, BlockPos pos) {
+    public static float calcSlip(BlockPhysicsData data, LevelChunk chunk, BlockPos pos) {
         float humidity = 0.0f;
         // 湿滑处理
         if (!chunk.getFluidState(pos.above()).isEmpty()) {
@@ -106,7 +110,7 @@ public class BlockCollisionUtil {
      * 获取方块的滑动系数，考虑湿度影响
      * Get the sliding coefficient of the block, considering humidity effects
      */
-    public static float getSlip(ChunkAccess chunk, BlockState state, BlockPos pos) {
+    public static float getSlip(LevelChunk chunk, BlockState state, BlockPos pos) {
         return calcSlip(getPhysicsData(state), chunk, pos);
     }
 

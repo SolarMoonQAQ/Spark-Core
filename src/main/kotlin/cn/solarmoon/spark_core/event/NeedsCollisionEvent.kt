@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.event
 
 import com.jme3.bullet.collision.PhysicsCollisionObject
-import net.neoforged.bus.api.Event
+import net.minecraftforge.eventbus.api.Event
 
 class NeedsCollisionEvent(
     val pcoA: PhysicsCollisionObject,

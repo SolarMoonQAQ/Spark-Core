@@ -2,6 +2,9 @@ package cn.solarmoon.spark_core.physics.body
 
 import cn.solarmoon.spark_core.physics.toBVector3f
 import cn.solarmoon.spark_core.physics.toVec3
+import cn.solarmoon.spark_core.api.physicsLevel
+import cn.solarmoon.spark_core.physics.PhysicsHost
+import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.util.getQuaternionf
 import cn.solarmoon.spark_core.util.getVec3
 import cn.solarmoon.spark_core.util.ifContains
@@ -20,15 +23,22 @@ import net.minecraft.world.entity.EntityType
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec2
 import net.minecraft.world.phys.Vec3
+import net.minecraft.util.Mth
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
+import java.util.concurrent.ConcurrentHashMap
 
 abstract class CollisionObjectEntity(
     type: EntityType<*>,
     level: Level
-): Entity(type, level) {
+): Entity(type, level), PhysicsHost {
+
+    override val physicsLevel: PhysicsLevel
+        get() = level().physicsLevel
+
+    override val allPhysicsBodies = ConcurrentHashMap<String, PhysicsCollisionObject>()
 
     companion object {
         val DATA_ROTATION = SynchedEntityData.defineId(CollisionObjectEntity::class.java, EntityDataSerializers.QUATERNION)
@@ -113,46 +123,56 @@ abstract class CollisionObjectEntity(
         }
     }
 
-    override fun setOldPosAndRot() {
-        super.setOldPosAndRot()
+    override fun tick() {
         rotationO = rotation
         scaleO = scale
+        super.tick()
     }
 
-    override fun lerpTo(x: Double, y: Double, z: Double, yRot: Float, xRot: Float, steps: Int) {
+    override fun lerpTo(
+        x: Double,
+        y: Double,
+        z: Double,
+        yRot: Float,
+        xRot: Float,
+        steps: Int,
+        teleport: Boolean
+    ) {
         lerpPosition = Vec3(x, y, z)
         lerpViewAngles = Vec2(xRot, yRot)
         lerpSteps = steps
     }
 
-    override fun lerpTargetX(): Double {
-        return if (lerpSteps > 0) lerpPosition.x else x
+    /** 1.20.1 的 Entity 不再提供 lerpPositionAndRotationStep，这里按相同语义手动平滑。 */
+    private fun lerpPositionAndRotationStep(
+        steps: Int,
+        targetX: Double,
+        targetY: Double,
+        targetZ: Double,
+        targetYRot: Double,
+        targetXRot: Double
+    ) {
+        val alpha = 1.0 / steps.toDouble()
+        setPos(
+            Mth.lerp(alpha, x, targetX),
+            Mth.lerp(alpha, y, targetY),
+            Mth.lerp(alpha, z, targetZ)
+        )
+        val rotAlpha = alpha.toFloat()
+        setRot(
+            Mth.rotLerp(rotAlpha, yRot, targetYRot.toFloat()),
+            Mth.rotLerp(rotAlpha, xRot, targetXRot.toFloat())
+        )
     }
 
-    override fun lerpTargetY(): Double {
-        return if (lerpSteps > 0) lerpPosition.y else y
-    }
-
-    override fun lerpTargetZ(): Double {
-        return if (lerpSteps > 0) lerpPosition.z else z
-    }
-
-    override fun lerpTargetXRot(): Float {
-        return if (lerpSteps > 0) lerpViewAngles.x.toFloat() else xRot
-    }
-
-    override fun lerpTargetYRot(): Float {
-        return if (lerpSteps > 0) lerpViewAngles.y.toFloat() else yRot
-    }
-
-    override fun onAddedToLevel() {
-        super.onAddedToLevel()
+    override fun onAddedToWorld() {
+        super.onAddedToWorld()
         body.owner = this
         level().addPhysicsBody(body)
     }
 
-    override fun onRemovedFromLevel() {
-        super.onRemovedFromLevel()
+    override fun onRemovedFromWorld() {
+        super.onRemovedFromWorld()
         level().removePhysicsBody(body)
     }
 
@@ -163,26 +183,26 @@ abstract class CollisionObjectEntity(
         }
     }
 
-    override fun defineSynchedData(builder: SynchedEntityData.Builder) {
-        builder.define(DATA_ROTATION, Quaternionf().identity())
-        builder.define(DATA_SCALE, Vector3f(1f))
-        builder.define(DATA_ANISOTROPIC_FRICTION, Vector3f(1f))
-        builder.define(DATA_COLLISION_GROUP, CollisionGroups.PHYSICS_BODY)
-        builder.define(DATA_COLLISION_WITH_GROUPS, 0)
-        builder.define(DATA_CCD_MOTION_THRESHOLD, 0f)
-        builder.define(DATA_CCD_SWEEP_SPHERE_RADIUS, 0f)
-        builder.define(DATA_CCD_SQUARE_MOTION_THRESHOLD, 0f)
-        builder.define(DATA_CONTACT_STIFFNESS, 1e18f)
-        builder.define(DATA_CONTACT_DAMPING, 0.1f)
-        builder.define(DATA_CONTACT_PROCESSING_THRESHOLD, 1e18f)
-        builder.define(DATA_FRICTION, 0.5f)
-        builder.define(DATA_ROLLING_FRICTION, 0f)
-        builder.define(DATA_SPINNING_FRICTION, 0f)
-        builder.define(DATA_DEACTIVATION_TIME, 0f)
-        builder.define(DATA_RESTITUTION, 0f)
-        builder.define(DATA_ACTIVATION_STATE, 0)
-        builder.define(DATA_IS_CONTACT_RESPONSE, false)
-        builder.define(DATA_IS_ACTIVE, false)
+    override fun defineSynchedData() {
+        entityData.define(DATA_ROTATION, Quaternionf().identity())
+        entityData.define(DATA_SCALE, Vector3f(1f))
+        entityData.define(DATA_ANISOTROPIC_FRICTION, Vector3f(1f))
+        entityData.define(DATA_COLLISION_GROUP, CollisionGroups.PHYSICS_BODY)
+        entityData.define(DATA_COLLISION_WITH_GROUPS, 0)
+        entityData.define(DATA_CCD_MOTION_THRESHOLD, 0f)
+        entityData.define(DATA_CCD_SWEEP_SPHERE_RADIUS, 0f)
+        entityData.define(DATA_CCD_SQUARE_MOTION_THRESHOLD, 0f)
+        entityData.define(DATA_CONTACT_STIFFNESS, 1e18f)
+        entityData.define(DATA_CONTACT_DAMPING, 0.1f)
+        entityData.define(DATA_CONTACT_PROCESSING_THRESHOLD, 1e18f)
+        entityData.define(DATA_FRICTION, 0.5f)
+        entityData.define(DATA_ROLLING_FRICTION, 0f)
+        entityData.define(DATA_SPINNING_FRICTION, 0f)
+        entityData.define(DATA_DEACTIVATION_TIME, 0f)
+        entityData.define(DATA_RESTITUTION, 0f)
+        entityData.define(DATA_ACTIVATION_STATE, 0)
+        entityData.define(DATA_IS_CONTACT_RESPONSE, false)
+        entityData.define(DATA_IS_ACTIVE, false)
     }
 
     override fun readAdditionalSaveData(compound: CompoundTag) {

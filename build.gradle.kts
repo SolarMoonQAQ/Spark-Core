@@ -1,145 +1,218 @@
 plugins {
-    id("java-library")
-    id("maven-publish")
-    id("idea")
-    id("net.neoforged.moddev") version "2.0.107"
-    kotlin("jvm")
-    kotlin("plugin.serialization") version "2.2.20"
-    id("com.vanniktech.maven.publish") version "0.34.0"
+    java
+    idea
+    `maven-publish`
+    id("net.neoforged.moddev.legacyforge") version "2.0.91"
+    id("org.jetbrains.kotlin.jvm") version "2.0.0"
 }
 
-import org.gradle.api.publish.maven.MavenPublication
-import org.gradle.api.publish.tasks.GenerateModuleMetadata
-
-val mod_version: String by project
-val mod_group_id: String by project
-val mod_id: String by project
-val build_name: String by project
-val minecraft_version: String by project
-
-try {
-    tasks.named<Wrapper>("wrapper") {
-        distributionType = Wrapper.DistributionType.ALL
-    }
-} catch (e:Exception ) {}
-
-version = mod_version
-group = "${mod_group_id}.${mod_id}"
+group = "${project.property("mod_group_id")}.${project.property("mod_id")}"
+version = project.property("mod_version") as String
 
 base {
-    archivesName.set("${build_name}-${minecraft_version}-${property("mod_loader")}")
+    archivesName.set("${project.property("build_name")}-${project.property("minecraft_version")}-${project.property("mod_loader")}")
 }
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(21))
+        languageVersion.set(JavaLanguageVersion.of(17))
     }
 }
 
-neoForge {
-    version = project.property("neo_version") as String
+legacyForge {
+    version = "${project.property("minecraft_version")}-${project.property("forge_version")}"
 
     parchment {
-        mappingsVersion = project.property("parchment_mappings_version") as String
-        minecraftVersion = project.property("parchment_minecraft_version") as String
+        minecraftVersion = project.property("minecraft_version").toString()
+        mappingsVersion = project.property("parchment_mappings_version").toString()
     }
 
-    setAccessTransformers(project.files("src/main/resources/META-INF/accesstransformer.cfg"))
+    accessTransformers.from("src/main/resources/META-INF/accesstransformer.cfg")
 
-    interfaceInjectionData {
-        from("src/main/resources/META-INF/spark_interfaces.json")
-        publish(file("src/main/resources/META-INF/spark_interfaces.json"))
+    mods {
+        create(project.property("mod_id") as String) {
+            sourceSet(sourceSets.main.get())
+        }
     }
 
     runs {
+        configureEach {
+            gameDirectory = project.file("run")
+            systemProperty("forge.logging.markers", "REGISTRIES")
+            systemProperty("forge.logging.console.level", "info")
+        }
         create("client") {
             client()
-            gameDirectory = project.file("run-client")
         }
-
         create("server") {
             server()
-            gameDirectory = project.file("run-server")
-            programArgument("--nogui")
+            programArguments.add("--nogui")
         }
-
-        // 无头 GameTest 车道：真的 MinecraftServer，跑完全部 @GameTest 用例后自动退出，
-        // 退出码 = 失败的必要用例数（0 = 全通过）。用例源码在 src/main/java/**/gametest/，
-        // 场地模板在 src/main/resources/data/spark_core/structure/。运行：gradlew runGameTestServer。
         create("gameTestServer") {
             type = "gameTestServer"
-            systemProperty("neoforge.enabledGameTestNamespaces", mod_id)
+            systemProperty("forge.enabledGameTestNamespaces", project.property("mod_id").toString())
         }
-
-        create("data") {
-            data()
-            programArguments.addAll(
-                "--mod", mod_id,
-                "--all",
-                "--output", file("src/generated/resources/").absolutePath,
-                "--existing", file("src/main/resources/").absolutePath
-            )
-        }
-
-        configureEach {
-            systemProperty("forge.logging.markers", "REGISTRIES")
-            logLevel = org.slf4j.event.Level.DEBUG
-        }
-    }
-
-    val sparkCoreMod = mods.create(project.property("mod_id") as String) {
-        sourceSet(sourceSets.main.get())
-    }
-
-    unitTest {
-        enable()
-        testedMod.set(sparkCoreMod)
     }
 }
 
 sourceSets.main {
     resources.srcDir("src/generated/resources")
-}
 
-configurations {
-    runtimeClasspath.get().extendsFrom(configurations["additionalRuntimeClasspath"])
-}
-
-tasks.withType<ProcessResources>().configureEach {
-    val replaceProperties = mapOf(
-        "minecraft_version" to project.property("minecraft_version"),
-        "minecraft_version_range" to project.property("minecraft_version_range"),
-        "neo_version" to project.property("neo_version"),
-        "neo_version_range" to project.property("neo_version_range"),
-        "loader_version_range" to project.property("loader_version_range"),
-        "mod_id" to project.property("mod_id"),
-        "mod_name" to project.property("mod_name"),
-        "mod_license" to project.property("mod_license"),
-        "mod_version" to project.property("mod_version"),
-        "mod_authors" to project.property("mod_authors"),
-        "mod_credits" to project.property("mod_credits"),
-        "mod_description" to project.property("mod_description"),
-        "kotlinforforge_version" to project.property("kotlinforforge_version")
-    )
-    inputs.properties(replaceProperties)
-    filesMatching("META-INF/neoforge.mods.toml") {
-        expand(replaceProperties)
+    // 1.20.1 Forge 迁移：已编译物理核心、工具/API、事件、行为树、MoLang 解析/运行时与物理 GameTest。
+    // 动画、粒子、内容包、状态机、声音、联动等仍保留在源码树中但暂不参与编译，
+    // 后续按模块逐个迁移并从这里移除排除项。详见 docs/plan/进行中/1.20.1-forge-port.md。
+    kotlin {
+        exclude(
+            "cn/solarmoon/spark_core/animation/**",
+            "cn/solarmoon/spark_core/client/**",
+            "cn/solarmoon/spark_core/command/**",
+            "cn/solarmoon/spark_core/compat/**",
+            "cn/solarmoon/spark_core/delta_sync/**",
+            "cn/solarmoon/spark_core/entity/**",
+            "cn/solarmoon/spark_core/entry_builder/**",
+            "cn/solarmoon/spark_core/event/CameraFollowHeadEvent.kt",
+            "cn/solarmoon/spark_core/event/ChangePresetAnimEvent.kt",
+            "cn/solarmoon/spark_core/event/EntityGetWeaponEvent.kt",
+            "cn/solarmoon/spark_core/event/EntityTurnEvent.kt",
+            "cn/solarmoon/spark_core/event/ItemInHandModelRegisterEvent.kt",
+            "cn/solarmoon/spark_core/event/ItemStackInventoryTickEvent.kt",
+            "cn/solarmoon/spark_core/event/KeyboardInputTickEvent.kt",
+            "cn/solarmoon/spark_core/event/ModelChangeEvent.kt",
+            "cn/solarmoon/spark_core/event/PlayerFallEvent.kt",
+            "cn/solarmoon/spark_core/event/PlayerGetAttackStrengthEvent.kt",
+            "cn/solarmoon/spark_core/event/PlayerRenderAnimInFirstPersonEvent.kt",
+            "cn/solarmoon/spark_core/event/RenderWorldShadowEvent.kt",
+            "cn/solarmoon/spark_core/event/SparkContentPackAutoPackEvent.kt",
+            "cn/solarmoon/spark_core/event/SparkPackageReaderRegisterEvent.kt",
+            "cn/solarmoon/spark_core/event/StateMachineRegisterEvent.kt",
+            "cn/solarmoon/spark_core/gas/**",
+            "cn/solarmoon/spark_core/js/**",
+            "cn/solarmoon/spark_core/local_control/**",
+            "cn/solarmoon/spark_core/pack/**",
+            "cn/solarmoon/spark_core/particle/**",
+            "cn/solarmoon/spark_core/registry/**",
+            "cn/solarmoon/spark_core/sound/**",
+            "cn/solarmoon/spark_core/state_machine/**",
+            "cn/solarmoon/spark_core/sync/**",
+            "cn/solarmoon/spark_core/util/sound/**",
+            "cn/solarmoon/spark_core/util/CodecRegistry.kt",
+            "cn/solarmoon/spark_core/util/GuiGraphicsUtil.kt",
+            "cn/solarmoon/spark_core/util/MoveDirection.kt",
+            "cn/solarmoon/spark_core/util/ParticleUtil.kt",
+            "cn/solarmoon/spark_core/util/PerspectiveBakedModel.kt",
+            "cn/solarmoon/spark_core/util/RenderTypeUtil.kt",
+            "cn/solarmoon/spark_core/util/SerializeHelper.kt",
+            "cn/solarmoon/spark_core/util/Side.kt",
+            "cn/solarmoon/spark_core/visual_effect/**",
+            "cn/solarmoon/spark_core/physics/visualizer/**"
+        )
     }
+    java {
+        exclude(
+            "cn/solarmoon/spark_core/animation/**",
+            "cn/solarmoon/spark_core/particle/**",
+            "cn/solarmoon/spark_core/sound/**",
+            "cn/solarmoon/spark_core/util/RegisterUtil.java",
+            "cn/solarmoon/spark_core/mixin/animation/**",
+            "cn/solarmoon/spark_core/mixin/compat/**",
+            "cn/solarmoon/spark_core/mixin/event/**",
+            "cn/solarmoon/spark_core/mixin/resource/**",
+            "cn/solarmoon/spark_core/mixin/sound/**",
+            "cn/solarmoon/spark_core/mixin/extension/BlockAttachedEntityMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/BlockEntityMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/DamageSourceMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/DebugRendererMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/EntityMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/LivingEntityMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/LocalPlayerMixin.java",
+            "cn/solarmoon/spark_core/mixin/extension/MappedRegistryMixin.java",
+            "cn/solarmoon/spark_core/mixin/MixinConfig.java",
+            "cn/solarmoon/spark_core/mixin_iris/**",
+            "cn/solarmoon/spark_core/gametest/SparkWorldgenPackGameTest.java",
+            "cn/solarmoon/spark_core/EntityPatch.java",
+            "cn/solarmoon/spark_core/BlockEntityPatch.java",
+            "cn/solarmoon/spark_core/api/ParticleEffects.java",
+            "cn/solarmoon/spark_core/api/SpreadingSoundHelper.java",
+            "cn/solarmoon/spark_core/mixin_interface/ISoundEngineMixin.java",
+            "cn/solarmoon/spark_core/mixin_interface/ISoundManagerMixin.java",
+            "cn/solarmoon/spark_core/mixin_interface/IClientLanguageMixin.java",
+            "cn/solarmoon/spark_core/molang/AnimatableVariableBinding.java",
+            "cn/solarmoon/spark_core/molang/MolangContextRegistry.java",
+            "cn/solarmoon/spark_core/molang/MolangEngineHelper.java",
+            "cn/solarmoon/spark_core/molang/MolangEntityContext.java",
+            "cn/solarmoon/spark_core/molang/MolangLivingContext.java",
+            "cn/solarmoon/spark_core/molang/SparkEntityContext.java",
+            "cn/solarmoon/spark_core/molang/SparkMolangContext.java",
+            "cn/solarmoon/spark_core/molang/SparkMolangEngine.java"
+        )
+    }
+}
+
+sourceSets {
+    test {
+        kotlin {
+            exclude(
+                "cn/solarmoon/spark_core/animation/**",
+                "cn/solarmoon/spark_core/client/**",
+                "cn/solarmoon/spark_core/compat/**",
+                "cn/solarmoon/spark_core/pack/**",
+                "cn/solarmoon/spark_core/particle/**",
+                "cn/solarmoon/spark_core/state_machine/**"
+            )
+        }
+        java {
+            exclude(
+                "cn/solarmoon/spark_core/animation/**",
+                "cn/solarmoon/spark_core/particle/**",
+                "cn/solarmoon/spark_core/pack/**"
+            )
+            exclude("cn/solarmoon/spark_core/molang/MolangParserPrecedenceTest.java")
+        }
+    }
+}
+
+sourceSets.named("test") {
+    compileClasspath += sourceSets.main.get().compileClasspath
+    runtimeClasspath += sourceSets.main.get().runtimeClasspath
+}
+
+mixin {
+    add(sourceSets.main.get(), "${project.property("mod_id")}.refmap.json")
+    config("${project.property("mod_id")}.mixins.json")
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven {
+        name = "Kotlin for Forge"
+        url = uri("https://thedarkcolour.github.io/KotlinForForge/")
+    }
+    maven {
+        name = "Jared's maven"
+        url = uri("https://maven.blamejared.com/")
+    }
+    maven {
+        url = uri("https://maven.neoforged.net/releases")
+    }
+}
+
+dependencies {
+    implementation("thedarkcolour:kotlinforforge:${project.property("kotlinforforge_version")}")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0")
+
+    annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
 }
 
-idea {
-    module {
-        isDownloadSources = true
-        isDownloadJavadoc = true
-    }
-}
-
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(17)
     compilerOptions {
         freeCompilerArgs.add("-Xjvm-default=all")
     }
@@ -151,293 +224,48 @@ tasks.named<Test>("test") {
     }
 }
 
-tasks.register<Test>("performanceTest") {
-    val unitTest = tasks.named<Test>("test").get()
-
-    group = "verification"
-    description = "Run experimental KStateMachine performance measurements"
-    dependsOn(tasks.named("prepareNeoForgeTestFiles"))
-    testClassesDirs = unitTest.testClassesDirs
-    classpath = unitTest.classpath
-    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
-    workingDir = unitTest.workingDir
-    systemProperties(unitTest.systemProperties)
-    jvmArgs(unitTest.jvmArgs.orEmpty())
-    jvmArgumentProviders.addAll(unitTest.jvmArgumentProviders)
-    environment(unitTest.environment)
-    useJUnitPlatform {
-        includeTags("performance")
-    }
-    testLogging.showStandardStreams = true
-    outputs.upToDateWhen { false }
+// Forge 1.20.1 的 GameTest 从运行目录的 gameteststructures/*.snbt 读取结构，而不是从模组资源自动发现。
+val prepareGameTestStructures = tasks.register<Copy>("prepareGameTestStructures") {
+    from("src/main/resources/data/spark_core/gameteststructures")
+    into(layout.projectDirectory.dir("run/gameteststructures"))
 }
 
-// Standalone Bullet experiment. Do not wire into test/check or boot NeoForge.
-// Its Quickprof native is experiment-only: kept under tools/native/quickprof/ (git-ignored, never packaged), never in main resources.
-val physicsMeasurement by sourceSets.creating {
-    val bulletClasses = sourceSets.main.get().output.classesDirs
-    compileClasspath += bulletClasses
-    runtimeClasspath += bulletClasses
-}
-dependencies {
-    add(physicsMeasurement.implementationConfigurationName, "org.junit.jupiter:junit-jupiter:5.10.2")
-    add(physicsMeasurement.runtimeOnlyConfigurationName, "org.junit.platform:junit-platform-launcher")
+tasks.named("runGameTestServer") {
+    dependsOn(prepareGameTestStructures)
 }
 
-tasks.register<Test>("physicsMeasurementTest") {
-    group = "verification"
-    description = "Measure bare Bullet steps with vehicle-sized rigs; no performance assertions"
-    testClassesDirs = physicsMeasurement.output.classesDirs
-    classpath = physicsMeasurement.runtimeClasspath
-    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
-    useJUnitPlatform()
-    val defaultNative = layout.projectDirectory.file("tools/native/quickprof/windows/x86_64/bulletjme.dll")
-    val native = providers.gradleProperty("physicsMeasurementNative")
-        .map { file(it) }
-        .getOrElse(defaultNative.asFile)
-    inputs.file(native)
-    systemProperty("physicsMeasurementNative", native.absolutePath)
-    testLogging.showStandardStreams = true
-    outputs.upToDateWhen { false }
-}
-
-tasks.register<JavaExec>("fmodSmoke") {
-    group = "verification"
-    description = "从资源目录或成品 JAR 加载 FMOD 并播放测试音"
-    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(file("tools/fmod-smoke/FmodSmoke.java").absolutePath)
-    args(providers.gradleProperty("fmodSmokeSource").getOrElse("src/main/resources/natives/fmod/2.03.15"))
-    if (providers.gradleProperty("fmodSmokeWav").isPresent) {
-        args(layout.buildDirectory.file("fmod-smoke/mixed.wav").get().asFile.absolutePath)
-    }
-}
-
-// ==========================================
-// 打包：只有一个 jar（mod 类 + 内嵌 natives + 资源）
-// 这里曾经有一个 ShadowJar，把 GraalJS 重定位进 jar；Molang 换成自研 Mocha
-// 引擎后 GraalJS 已无任何代码引用，随即一并删除（jar 从 ~57MB 降到 ~19MB）。
-// ==========================================
-tasks.named<Jar>("jar") {
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-}
-
-val fmodBindingVersion = "3.3.5"
-val fmodBinding = "org.lwjgl:lwjgl-fmod:$fmodBindingVersion"
-val fmodBindingArchive by configurations.creating {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-
-val packageFmodBinding = tasks.register<Jar>("packageFmodBinding") {
-    archiveBaseName.set("lwjgl-fmod")
-    archiveVersion.set(fmodBindingVersion)
-    destinationDirectory.set(layout.buildDirectory.dir("fmod-binding"))
-    manifest.attributes("Automatic-Module-Name" to "org.lwjgl.fmod")
-    from({ fmodBindingArchive.map { zipTree(it) } }) {
-        // 专服在初始化客户端 FMOD 之前就会解析内嵌模块，专服的模块层没有 LWJGL Core。
-        exclude("module-info.class", "META-INF/versions/**/module-info.class", "META-INF/MANIFEST.MF")
-    }
-}
-
-tasks.register<JavaExec>("generateJSDocs") {
-    group = "build"
-    description = "解析源码并生成 TS 声明文件"
-    mainClass.set("cn.solarmoon.spark_core.js.doc.TSDocsGenerator")
-    classpath = sourceSets.main.get().runtimeClasspath
-}
-
-fun DependencyHandlerScope.additionalRuntimeClasspath(dep: Any) {
-    configurations["additionalRuntimeClasspath"].dependencies.add(
-        dependencies.create(dep)
+tasks.named<ProcessResources>("processResources") {
+    val replaceProperties = mapOf(
+        "minecraft_version" to project.property("minecraft_version"),
+        "minecraft_version_range" to project.property("minecraft_version_range"),
+        "forge_version" to project.property("forge_version"),
+        "forge_version_range" to project.property("forge_version_range"),
+        "loader_version_range" to project.property("loader_version_range"),
+        "mod_id" to project.property("mod_id"),
+        "mod_name" to project.property("mod_name"),
+        "mod_license" to project.property("mod_license"),
+        "mod_version" to project.property("mod_version"),
+        "mod_authors" to project.property("mod_authors"),
+        "mod_credits" to project.property("mod_credits"),
+        "mod_description" to project.property("mod_description"),
+        "kotlinforforge_version" to project.property("kotlinforforge_version")
     )
-}
-
-dependencies {
-    // KotlinForForge
-    implementation("thedarkcolour:kotlinforforge-neoforge:${property("kotlinforforge_version")}")
-
-    // FMOD 3.3.5 绑定面向 FMOD Engine 2.03；Core 及其原生库由 Minecraft 提供。
-    implementation(fmodBinding) { isTransitive = false }
-    add(fmodBindingArchive.name, fmodBinding)
-    jarJar(files(packageFmodBinding))
-    add("clientAdditionalRuntimeClasspath", fmodBinding) { isTransitive = false }
-
-    // === 测试依赖 ===
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.0")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-
-    // jei
-    compileOnly("mezz.jei:jei-${property("minecraft_version")}-common-api:${property("jei_version")}")
-    compileOnly("mezz.jei:jei-${property("minecraft_version")}-neoforge-api:${property("jei_version")}")
-    runtimeOnly("mezz.jei:jei-${property("minecraft_version")}-neoforge:${property("jei_version")}")
-
-    // 玉
-    implementation("maven.modrinth:jade:${property("jade_version")}")
-
-    // 兼容 ------------------------------------------------------------------------------------------------------------
-    implementation("software.bernie.geckolib:geckolib-neoforge-${property("minecraft_version")}:${property("geckolib_version")}")
-    implementation("mod.azure.azurelib:azurelib-neo-${property("minecraft_version")}:${property("azurelib_version")}")
-    implementation("dev.kosmx.player-anim:player-animation-lib-forge:${property("player_animator_version")}")
-    // 机械动力
-    implementation("com.simibubi.create:create-${property("minecraft_version")}:${property("create_version")}:slim") { isTransitive = false }
-    implementation("net.createmod.ponder:ponder-neoforge:${property("ponder_version")}+mc${property("minecraft_version")}")
-    implementation("dev.engine-room.flywheel:flywheel-neoforge-api-${property("minecraft_version")}:${property("flywheel_version")}")
-    runtimeOnly("dev.engine-room.flywheel:flywheel-neoforge-${property("minecraft_version")}:${property("flywheel_version")}")
-    implementation("com.tterrag.registrate:Registrate:${property("registrate_version")}")
-    // 第一人称
-    compileOnly("maven.modrinth:real-camera:0.7.4-beta-1.21.1")
-    compileOnly("maven.modrinth:first-person-model:Sx5QD2SF")
-    // 加速渲染
-    compileOnly("curse.maven:accelerated-rendering-1314021:8366742")
-    // Sodium / Embeddium 顶点缓冲快写（compileOnly，运行时检测）
-    compileOnly("maven.modrinth:sodium:mc1.21-0.6.0-beta.2-neoforge")
-    compileOnly("maven.modrinth:embeddium:1.0.11+mc1.21.1-neoforge")
-
-    // 外部库 ------------------------------------------------------------------------------------------------------------
-    // GraalJS 已移除：Molang 改用自研 Mocha 引擎，仓库内不再有任何 org.graalvm 引用。
-
-    // 状态机
-//    implementation("io.github.nsk90:kstatemachine-jvm:0.34.2")?.let { jarJar(it) }
-//    additionalRuntimeClasspath("io.github.nsk90:kstatemachine-jvm:0.34.2")
-
-    // 本地库 ------------------------------------------------------------------------------------------------------------
-    implementation(files(fileTree(mapOf("dir" to "mods", "includes" to listOf("*.jar")))))
-
-    // 编译用，暂时无需依赖
-    implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable")
-
-    implementation(fileTree(mapOf("dir" to "extlibs", "includes" to listOf("*.jar"))))?.let { jarJar(it) }
-    additionalRuntimeClasspath(fileTree(mapOf("dir" to "extlibs", "includes" to listOf("*.jar"))))
-    implementation(kotlin("stdlib-jdk8"))
-}
-
-repositories {
-    mavenLocal()
-    mavenCentral()
-
-    maven {
-        name = "ModMaven"
-        url = uri("https://modmaven.dev")
-    }
-    maven {
-        url = uri("https://www.cursemaven.com")
-        content {
-            includeGroup("curse.maven")
-        }
-    }
-    maven {
-        name = "KosmX's maven"
-        url = uri("https://maven.kosmx.dev/")
-    }
-    maven {
-        name = "Jared's maven"
-        url = uri("https://maven.blamejared.com/")
-    }
-    maven {
-        name = "Create Maven"
-        url = uri("https://maven.createmod.net")
-    }
-    maven {
-        name = "IThundxr Snapshots"
-        url = uri("https://maven.ithundxr.dev/snapshots")
-    }
-    maven {
-        url = uri("https://api.modrinth.com/maven")
-    }
-    maven {
-        name = "Kotlin for Forge"
-        url = uri("https://thedarkcolour.github.io/KotlinForForge/")
-    }
-    maven {
-        name = "GeckoLib"
-        url = uri("https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/")
-        content {
-            includeGroup("software.bernie.geckolib")
-        }
-    }
-    maven {
-        url = uri("https://maven.azuredoom.com/mods")
-    }
-    flatDir {
-        dirs("libs")
+    inputs.properties(replaceProperties)
+    filesMatching(listOf("META-INF/mods.toml", "pack.mcmeta")) {
+        expand(replaceProperties)
     }
 }
 
-tasks.javadoc {
-    (options as StandardJavadocDocletOptions).encoding = "UTF-8"
-    (options as StandardJavadocDocletOptions).charSet = "UTF-8"
-    (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:none", "-quiet")
-}
-
-mavenPublishing {
-    // 发布目标：自建 Nexus（https://maven.sighs.cc/ 的 maven-releases）。
-    // 原先的 publishToMavenCentral(automaticRelease = true) 与 signAllPublications() 已停用：
-    // Nexus 不要求 GPG 签名，也不需要 Sonatype 的 staging/release 流程。
-    coordinates("io.github.solarmoonqaq", "${property("artifact_id")}-${property("mod_loader")}", "${property("mod_version")}")
-
-    pom {
-        name.set("${property("mod_name")}")
-        description.set("${property("mod_description")}")
-        url.set("${property("mod_url")}")
-        inceptionYear.set("2025")
-        licenses {
-            license {
-                name.set("MIT License")
-                url.set("https://opensource.org/licenses/MIT")
-            }
-        }
-        developers {
-            developer {
-                id.set("SolarMoonQAQ")
-                name.set("曦月")
-                email.set("3213382746@qq.com")
-                url.set("https://github.com/SolarMoonQAQ")
-            }
-        }
-        scm {
-            connection.set("scm:git:${property("mod_url")}.git")
-            developerConnection.set("scm:git:${property("mod_url")}.git")
-            url.set("${property("mod_url")}")
-        }
+tasks.named<Jar>("jar") {
+    manifest {
+        attributes(
+            "Specification-Title" to project.property("mod_id"),
+            "Specification-Vendor" to project.property("mod_authors"),
+            "Specification-Version" to "1",
+            "Implementation-Title" to project.name,
+            "Implementation-Version" to project.version,
+            "Implementation-Vendor" to project.property("mod_authors"),
+            "MixinConfigs" to "${project.property("mod_id")}.mixins.json"
+        )
     }
-}
-
-publishing {
-    publications.withType(MavenPublication::class.java).configureEach {
-        // 发布物只留 jar 本身：jade / create / geckolib 这些坐标只存在于 Modrinth、
-        // CurseForge 等第三方仓库，写进 POM 只会让消费方解析时卡在 Nexus 上。
-        // 消费方需要哪个联动 mod，自己声明即可（这些 mod 本来就要装）。
-        pom.withXml {
-            val root = asNode()
-            root.children()
-                .filterIsInstance<groovy.util.Node>()
-                // POM 的节点名是带命名空间的 QName，取 localPart 比较
-                .filter { (it.name() as? groovy.namespace.QName)?.localPart in setOf("dependencies", "dependencyManagement") }
-                .forEach { root.remove(it) }
-        }
-    }
-    repositories {
-        maven {
-            // 版本号以 -SNAPSHOT 结尾时投递到快照仓，其余投递到发布仓
-            val isSnapshot = version.toString().endsWith("-SNAPSHOT")
-            name = if (isSnapshot) "SighsMavenSnapshots" else "SighsMavenReleases"
-            url = uri(
-                if (isSnapshot) "https://maven.sighs.cc/repository/maven-snapshots/"
-                else "https://maven.sighs.cc/repository/maven-releases/"
-            )
-            // 凭据放在用户级环境变量里，不写进仓库：
-            //   SIGHS_MAVEN_USER / SIGHS_MAVEN_PASS
-            credentials {
-                username = System.getenv("SIGHS_MAVEN_USER")
-                password = System.getenv("SIGHS_MAVEN_PASS")
-            }
-        }
-    }
-}
-
-// Gradle 消费方会优先读 .module，而它同样会带上完整依赖清单；关闭生成，
-// 让消费方只看到上面那份已清空 dependencies 的 POM。
-tasks.withType<GenerateModuleMetadata>().configureEach {
-    enabled = false
 }

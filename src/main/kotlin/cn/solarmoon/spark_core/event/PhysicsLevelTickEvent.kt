@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.event
 
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
-import net.neoforged.neoforge.event.level.LevelEvent
+import net.minecraftforge.event.level.LevelEvent
 
 abstract class PhysicsLevelTickEvent(val level: PhysicsLevel): LevelEvent(level.mcLevel) {
 

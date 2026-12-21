@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
-import net.neoforged.neoforge.common.NeoForge
+import net.minecraftforge.common.MinecraftForge
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -332,7 +332,7 @@ abstract class PhysicsLevel(
         worldSnapshot.update(1f / tps, 0, false, false, false, false) // 在发布前刷新 Bullet 的 AABB，关闭接触回调
         // 快照刷新完成：广播就绪事件。爆炸等主线程订阅者据此按"一次事件一步"推进。
         // 此处位于本方法提前返回分支之后、物理线程唤醒之前，因此只在快照确实刷新时触发。
-        NeoForge.EVENT_BUS.post(PhysicsSnapshotReadyEvent(this, tickCount.toLong()))
+        MinecraftForge.EVENT_BUS.post(PhysicsSnapshotReadyEvent(this, tickCount.toLong()))
         // 收集所有需要激活地形的刚体的包围盒
         val buildBoxes = mutableListOf<AABB>()
         val activationBoxes = mutableListOf<AABB>()
@@ -485,12 +485,12 @@ abstract class PhysicsLevel(
             pco.isColliding = false
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Pre())
         }
-        NeoForge.EVENT_BUS.post(PhysicsLevelTickEvent.Pre(this))
+        MinecraftForge.EVENT_BUS.post(PhysicsLevelTickEvent.Pre(this))
         processTasks(PPhase.ALL)
         processTasks(PPhase.PRE)
 
         entities.forEach {
-            NeoForge.EVENT_BUS.post(PhysicsEntityTickEvent(it))
+            MinecraftForge.EVENT_BUS.post(PhysicsEntityTickEvent(it))
         }
     }
 
@@ -498,7 +498,7 @@ abstract class PhysicsLevel(
         world.pcoList.forEach { pco ->
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Post())
         }
-        NeoForge.EVENT_BUS.post(PhysicsLevelTickEvent.Post(this))
+        MinecraftForge.EVENT_BUS.post(PhysicsLevelTickEvent.Post(this))
         processTasks(PPhase.ALL)
         processTasks(PPhase.POST)
     }

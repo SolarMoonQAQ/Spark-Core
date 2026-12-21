@@ -3,8 +3,8 @@ package cn.solarmoon.spark_core.physics.terrain
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.physics.network.PhysicsNetwork
 import cn.solarmoon.spark_core.physics.toVec3d
-import cn.solarmoon.spark_core.registry.common.SparkAttachments
 import cn.solarmoon.spark_core.util.PPhase
 import cn.solarmoon.spark_core.util.toVec3
 import com.jme3.bullet.collision.PhysicsCollisionEvent
@@ -23,7 +23,6 @@ import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraft.world.phys.AABB
-import net.neoforged.neoforge.network.PacketDistributor
 import java.util.Comparator
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -566,27 +565,23 @@ class PhysicsChunkManager(
         }
     }
 
-    // ========== Attachment 持久化 ==========
+    // ========== Forge SavedData 持久化 ==========
 
     /**
-     * 将区块高程索引持久化到 ServerLevel 的 Attachment 中。
+     * 将区块高程索引持久化到 ServerLevel 的 SavedData 中。
      * 在 LevelEvent.Save 时调用。
      */
     fun saveToAttachment(serverLevel: ServerLevel) {
-        serverLevel.setData(
-            SparkAttachments.CHUNK_SOLID_INTERVALS,
-            chunkHeightIndex.toPersistentMap()
-        )
+        ChunkHeightSavedData.get(serverLevel).replace(chunkHeightIndex.toPersistentMap())
     }
 
     /**
-     * 从 ServerLevel 的 Attachment 中恢复区块高程索引。
+     * 从 ServerLevel 的 SavedData 中恢复区块高程索引。
      * 在 PhysicsLevelInitEvent 时调用。
      */
     fun loadFromAttachment(level: Level) {
-        val data = level.getData(
-            SparkAttachments.CHUNK_SOLID_INTERVALS
-        )
+        val serverLevel = level as? ServerLevel ?: return
+        val data = ChunkHeightSavedData.get(serverLevel).toMap()
         if (data.isNotEmpty()) {
             chunkHeightIndex.loadFromPersistentMap(data)
         }
@@ -841,9 +836,9 @@ class PhysicsChunkManager(
         val sectionsToUpdate = dirtySections.toSet()
         dirtySections.clear()
 
-        // 直接发送原始的脏section列表，不等待异步构建完成
+        // 直接发送原始的脏 section 列表，不等待异步构建完成
         if (!physicsLevel.mcLevel.isClientSide && sectionsToUpdate.isNotEmpty()) {
-            PacketDistributor.sendToPlayersInDimension(
+            PhysicsNetwork.sendTerrainUpdate(
                 physicsLevel.mcLevel as ServerLevel,
                 TerrainUpdatePayload(sectionsToUpdate)
             )

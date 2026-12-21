@@ -11,8 +11,6 @@ import com.jme3.system.Platform.Os.*
 import com.simsilica.mathd.Vec3d
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
-import net.neoforged.fml.ModLoadingException
-import net.neoforged.fml.ModLoadingIssue
 import org.joml.Matrix4f
 
 fun Vec3.toBVector3f() = Vector3f(x.toFloat(), y.toFloat(), z.toFloat())

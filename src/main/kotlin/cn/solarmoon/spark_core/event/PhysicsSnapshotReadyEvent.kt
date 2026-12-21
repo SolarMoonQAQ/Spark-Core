@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.event
 
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
-import net.neoforged.bus.api.Event
+import net.minecraftforge.eventbus.api.Event
 
 /**
  * 物理世界快照刷新完成事件（主线程）。

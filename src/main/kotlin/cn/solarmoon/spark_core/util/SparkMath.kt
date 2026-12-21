@@ -255,7 +255,7 @@ fun BoundingBox.toAABB(): AABB {
  * 将Minecraft的AABB转换为JME的BoundingBox
  */
 fun AABB.toBoundingBox(): BoundingBox {
-    val min = this.minPosition.toBVector3f()
-    val max = this.maxPosition.toBVector3f()
+    val min = Vec3(minX, minY, minZ).toBVector3f()
+    val max = Vec3(maxX, maxY, maxZ).toBVector3f()
     return BoundingBox(min, max)
 }

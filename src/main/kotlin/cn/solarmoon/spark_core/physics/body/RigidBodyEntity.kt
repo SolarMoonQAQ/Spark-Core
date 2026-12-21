@@ -39,8 +39,8 @@ abstract class RigidBodyEntity(
 
     abstract override val body: PhysicsRigidBody
 
-    override fun setPosRaw(x: Double, y: Double, z: Double) {
-        super.setPosRaw(x, y, z)
+    override fun setPos(x: Double, y: Double, z: Double) {
+        super.setPos(x, y, z)
         if (!updating) {
             physicsLevel.submitImmediateTask {
                 // 双精度写入：setPosRaw 收到的本来就是 double，经 float 中转会在远处丢精度（决策 D4）
@@ -91,20 +91,20 @@ abstract class RigidBodyEntity(
         isKinematic = true // 客户端默认为运动学（运动由服务端权威下发）
     }
 
-    override fun defineSynchedData(builder: SynchedEntityData.Builder) {
-        super.defineSynchedData(builder)
-        builder.define(DATA_GRAVITY, Vector3f())
-        builder.define(DATA_IS_GRAVITY_PROTECTED, false)
-        builder.define(DATA_ANGULAR_FACTOR, Vector3f(1f))
-        builder.define(DATA_ANGULAR_VELOCITY, Vector3f())
-        builder.define(DATA_ANGULAR_DUMPING, 0f)
-        builder.define(DATA_ANGULAR_SLEEPING_THRESHOLD, 1f)
-        builder.define(DATA_LINEAR_FACTOR, Vector3f(1f))
-        builder.define(DATA_LINEAR_VELOCITY, Vector3f())
-        builder.define(DATA_LINEAR_DUMPING, 0f)
-        builder.define(DATA_LINEAR_SLEEPING_THRESHOLD, 0.8f)
-        builder.define(DATA_INVERSE_INERTIA_LOCAL, Vector3f())
-        builder.define(DATA_MASS, 1.0f)
+    override fun defineSynchedData() {
+        super.defineSynchedData()
+        entityData.define(DATA_GRAVITY, Vector3f())
+        entityData.define(DATA_IS_GRAVITY_PROTECTED, false)
+        entityData.define(DATA_ANGULAR_FACTOR, Vector3f(1f))
+        entityData.define(DATA_ANGULAR_VELOCITY, Vector3f())
+        entityData.define(DATA_ANGULAR_DUMPING, 0f)
+        entityData.define(DATA_ANGULAR_SLEEPING_THRESHOLD, 1f)
+        entityData.define(DATA_LINEAR_FACTOR, Vector3f(1f))
+        entityData.define(DATA_LINEAR_VELOCITY, Vector3f())
+        entityData.define(DATA_LINEAR_DUMPING, 0f)
+        entityData.define(DATA_LINEAR_SLEEPING_THRESHOLD, 0.8f)
+        entityData.define(DATA_INVERSE_INERTIA_LOCAL, Vector3f())
+        entityData.define(DATA_MASS, 1.0f)
     }
 
     override fun readAdditionalSaveData(compound: CompoundTag) {

@@ -1,6 +1,6 @@
 package cn.solarmoon.spark_core
 
-import net.neoforged.neoforge.common.ModConfigSpec
+import net.minecraftforge.common.ForgeConfigSpec
 
 /**
  * 客户端内容包问题提示模式。
@@ -19,7 +19,7 @@ enum class PackIssueNotificationMode {
 /**
  * Spark-Core 配置系统。
  *
- * 使用 NeoForge Common Config（ModConfig.Type.COMMON），
+ * 使用 Forge Common Config（ModConfig.Type.COMMON），
  * 服务端和客户端各自拥有独立的配置文件，互不影响：
  * - 服务端：`<world>/serverconfig/spark_core-common.toml`
  * - 客户端：`.minecraft/config/spark_core-common.toml`
@@ -27,20 +27,20 @@ enum class PackIssueNotificationMode {
 object SparkCoreConfig {
 
     @JvmStatic
-    val SPEC: ModConfigSpec
+    val SPEC: ForgeConfigSpec
 
     // ==================== 物理引擎 ====================
     /** 是否启用单线程物理模式（调试/兼容性诊断用） */
     @JvmStatic
-    val SINGLE_THREAD_PHYSICS: ModConfigSpec.BooleanValue
+    val SINGLE_THREAD_PHYSICS: ForgeConfigSpec.BooleanValue
 
     // ==================== 内容包诊断 ====================
     /** 客户端进入游戏/重载时如何提示内容包读取问题 */
     @JvmStatic
-    val PACK_ISSUE_NOTIFICATION: ModConfigSpec.EnumValue<PackIssueNotificationMode>
+    val PACK_ISSUE_NOTIFICATION: ForgeConfigSpec.EnumValue<PackIssueNotificationMode>
 
     init {
-        val builder = ModConfigSpec.Builder()
+        val builder = ForgeConfigSpec.Builder()
 
         builder.comment(
             "物理引擎配置",

@@ -1,63 +1,49 @@
 package cn.solarmoon.spark_core
 
-import cn.solarmoon.spark_core.entry_builder.ObjectRegister
-import cn.solarmoon.spark_core.pack.NativeLoader
-import cn.solarmoon.spark_core.registry.client.SparkClientEventRegister
-import cn.solarmoon.spark_core.registry.client.SparkModelRegister
-import cn.solarmoon.spark_core.registry.client.SparkParticleProviderRegister
-import cn.solarmoon.spark_core.registry.client.SparkShaders
-import cn.solarmoon.spark_core.registry.common.*
-import net.neoforged.bus.api.IEventBus
-import net.neoforged.fml.ModContainer
-import net.neoforged.fml.common.Mod
-import net.neoforged.fml.config.ModConfig
-import net.neoforged.fml.loading.FMLEnvironment
+import cn.solarmoon.spark_core.physics.NativeLoader
+import cn.solarmoon.spark_core.physics.body.CollisionFuncApplier
+import cn.solarmoon.spark_core.physics.level.PhysicsLevelApplier
+import cn.solarmoon.spark_core.physics.level.ClientPhysicsLevelApplier
+import cn.solarmoon.spark_core.physics.network.PhysicsNetwork
+import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsDataMaps
+import cn.solarmoon.spark_core.physics.terrain.FluidPhysicsDataMaps
+import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.fml.ModLoadingContext
+import net.minecraftforge.fml.common.Mod
+import net.minecraftforge.fml.config.ModConfig
+import net.minecraftforge.fml.loading.FMLEnvironment
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
+/**
+ * Spark Core 1.20.1 Forge 入口。
+ *
+ * 里程碑 1 只注册物理核心（物理世界生命周期、默认实体刚体、Bullet native 与通用配置）。
+ * 动画、粒子、状态机、内容包等模块的源码仍保留在仓库中，待后续模块迁移完成后重新接入。
+ */
 @Mod(SparkCore.MOD_ID)
-class SparkCore(modEventBus: IEventBus, modContainer: ModContainer) {
+class SparkCore {
 
     companion object {
         const val MOD_ID = "spark_core"
+
         @JvmField
-        val LOGGER = logger()
-        val REGISTER = ObjectRegister(MOD_ID)
-        lateinit var EVENT_BUS: IEventBus
-            private set
+        val LOGGER: Logger = logger()
 
         fun logger(suffix: String = ""): Logger = LoggerFactory.getLogger("星火核心/$suffix")
     }
 
     init {
-        EVENT_BUS = modEventBus
         NativeLoader.load(MOD_ID)
-        REGISTER.register(modEventBus)
+        PhysicsNetwork.register()
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
 
-        // 注册 Common Config（服务端/客户端各自独立）
-        modContainer.registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
-
+        MinecraftForge.EVENT_BUS.register(PhysicsLevelApplier)
+        MinecraftForge.EVENT_BUS.register(CollisionFuncApplier)
+        MinecraftForge.EVENT_BUS.register(BlockPhysicsDataMaps)
+        MinecraftForge.EVENT_BUS.register(FluidPhysicsDataMaps)
         if (FMLEnvironment.dist.isClient) {
-            SparkClientEventRegister.register()
-            SparkModelRegister.register(modEventBus)
-            SparkShaders.register(modEventBus)
-            SparkParticleProviderRegister.register(modEventBus)
-            SparkVisualEffects.register()
+            MinecraftForge.EVENT_BUS.register(ClientPhysicsLevelApplier)
         }
-
-        SparkRegistries.register()
-        SparkAttachments.register()
-        SparkCommonEventRegister.register(modEventBus)
-        SparkPayloadRegister.register(modEventBus)
-        SparkDataComponents.register()
-        SparkCodeRegister.register(modEventBus)
-        SparkCommandRegister.register()
-        SparkSyncerTypes.register()
-        SparkCapabilities.register()
-        SparkParticles.register()
-        SparkPackModuleRegister.register(modEventBus)
-        SparkStateMachineRegister.register()
-        SparkSounds.register()
     }
-
 }

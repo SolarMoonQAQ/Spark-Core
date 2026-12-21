@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.physics.body
 
 import cn.solarmoon.spark_core.api.physicsLevel
+import cn.solarmoon.spark_core.physics.PhysicsHost
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.util.Subscription
 import cn.solarmoon.spark_core.util.onEvent
@@ -8,9 +9,9 @@ import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
-import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent
-import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent
+import net.minecraftforge.event.entity.EntityJoinLevelEvent
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent
+import net.minecraftforge.eventbus.api.SubscribeEvent
 
 object CollisionFuncApplier {
 
@@ -19,7 +20,7 @@ object CollisionFuncApplier {
     }
 
     @SubscribeEvent
-    private fun addBodyForEntity(event: EntityJoinLevelEvent) {
+    fun addBodyForEntity(event: EntityJoinLevelEvent) {
         refreshDefaultBody(event.entity, event.level)
     }
 
@@ -30,12 +31,13 @@ object CollisionFuncApplier {
         physics.submitImmediateTask {
             synchronized(entity) {
                 if (entity.isRemoved || entity.level() !== level) return@synchronized
-                val current = entity.getPhysicsBody("body")
-                val enabled = entity.shouldCreateDefaultPhysicsBody()
+                val host = entity as? PhysicsHost
+                val current = host?.getPhysicsBody("body")
+                val enabled = host?.shouldCreateDefaultPhysicsBody() ?: false
                 if (current is DefaultBody && (current.level !== level || !enabled)) {
                     removeDefaultBody(current)
                 }
-                if (enabled && entity.getPhysicsBody("body") == null) {
+                if (enabled && host?.getPhysicsBody("body") == null) {
                     createDefaultBody(entity, level)
                 }
             }
@@ -67,7 +69,7 @@ object CollisionFuncApplier {
                 }
             }
         }
-        body.owner = entity
+        body.owner = entity as? PhysicsHost
         level.physicsLevel.world.addCollisionObject(body)
     }
 
@@ -81,10 +83,11 @@ object CollisionFuncApplier {
     }
 
     @SubscribeEvent
-    private fun removeBodyForEntity(event: EntityLeaveLevelEvent) {
+    fun removeBodyForEntity(event: EntityLeaveLevelEvent) {
         val entity = event.entity
         synchronized(entity) {
-            entity.allPhysicsBodies.values.toList().forEach { body ->
+            val host = entity as? PhysicsHost
+            host?.allPhysicsBodies?.values?.toList().orEmpty().forEach { body ->
                 if (body is DefaultBody) {
                     if (body.level === event.level) removeDefaultBody(body)
                 } else {

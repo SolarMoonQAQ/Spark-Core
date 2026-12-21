@@ -16,7 +16,7 @@ import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.jme3.bullet.util.NativeLibrary
 import com.jme3.math.Vector3f
-import net.neoforged.neoforge.common.NeoForge
+import net.minecraftforge.common.MinecraftForge
 
 class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
     PhysicsSpaceBounds.min(),
@@ -51,7 +51,9 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
         var r = true
         if ((pcoA.owner != null && pcoB.owner != null && pcoA.owner == pcoB.owner && pcoA.collideWithOwnerGroups and pcoB.collideWithOwnerGroups == 0)) r =
             false
-        return NeoForge.EVENT_BUS.post(NeedsCollisionEvent(pcoA, pcoB, r)).shouldCollide
+        val event = NeedsCollisionEvent(pcoA, pcoB, r)
+        MinecraftForge.EVENT_BUS.post(event)
+        return event.shouldCollide
     }
 
     var pointCount = 0
@@ -73,7 +75,7 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
         pcoB.isColliding = true
         pcoB.triggerEvent(PhysicsBodyEvent.Collide.Processed(pcoB, pcoA, o2Point, o1Point))
 
-        NeoForge.EVENT_BUS.post(PhysicsContactEvent.Process(pcoA, pcoB, o1Point, o2Point, manifoldPointId))
+        MinecraftForge.EVENT_BUS.post(PhysicsContactEvent.Process(pcoA, pcoB, o1Point, o2Point, manifoldPointId))
     }
 
     override fun onContactConceived(

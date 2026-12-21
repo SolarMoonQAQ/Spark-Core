@@ -11,18 +11,18 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.chunk.LevelChunk
-import net.neoforged.bus.api.EventPriority
-import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.neoforge.common.NeoForge
-import net.neoforged.neoforge.event.level.ChunkEvent
-import net.neoforged.neoforge.event.level.ChunkTicketLevelUpdatedEvent
-import net.neoforged.neoforge.event.level.LevelEvent
-import net.neoforged.neoforge.event.tick.LevelTickEvent
+import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.event.TickEvent
+import net.minecraftforge.event.level.ChunkEvent
+import net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent
+import net.minecraftforge.event.level.LevelEvent
+import net.minecraftforge.eventbus.api.EventPriority
+import net.minecraftforge.eventbus.api.SubscribeEvent
 
 object PhysicsLevelApplier {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
-    private fun load(event: LevelEvent.Load) {
+    fun load(event: LevelEvent.Load) {
         val level = event.level
         if (level is Level) {
             // 初始化物理世界(客户端在客户端监听器进行)
@@ -30,17 +30,17 @@ object PhysicsLevelApplier {
                 val singleThread = SparkCoreConfig.SINGLE_THREAD_PHYSICS.get()
                 (level as ILevelMixin).setPhysicsLevel(ServerPhysicsLevel(level as ServerLevel, 5, singleThread))
                 level.physicsLevel.start {
-                    // 从 Attachment 恢复区块高程索引（投影片加载前恢复索引数据）
+                    // 从 SavedData 恢复区块高程索引（投影片加载前恢复索引数据）
                     level.physicsLevel.terrainManager.loadFromAttachment(level)
                     // 广播通知物理世界初始化完成
-                    NeoForge.EVENT_BUS.post(PhysicsLevelInitEvent(level.physicsLevel))
+                    MinecraftForge.EVENT_BUS.post(PhysicsLevelInitEvent(level.physicsLevel))
                 }
             }
         }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
-    private fun unLoad(event: LevelEvent.Unload) {
+    fun unLoad(event: LevelEvent.Unload) {
         val level = event.level
         if (level is Level) {
             (level as? TaskSubmitOffice)?.closeTaskOffice("Minecraft Level unloaded")
@@ -49,10 +49,10 @@ object PhysicsLevelApplier {
     }
 
     /**
-     * 世界保存时持久化区块高程索引到 Attachment。
+     * 世界保存时持久化区块高程索引到 Forge SavedData。
      */
     @SubscribeEvent
-    private fun save(event: LevelEvent.Save) {
+    fun save(event: LevelEvent.Save) {
         val level = event.level
         if (level is ServerLevel) {
             level.physicsLevel.terrainManager.saveToAttachment(level)
@@ -60,25 +60,23 @@ object PhysicsLevelApplier {
     }
 
     @SubscribeEvent(priority = EventPriority.HIGH)
-    private fun mcLevelTask(event: LevelTickEvent.Pre) {
+    fun mcLevelTask(event: TickEvent.LevelTickEvent) {
         val level = event.level
-        level.processTasks(PPhase.ALL)
-        level.processTasks(PPhase.PRE)
-        event.level.physicsLevel.requestStep()
-    }
-
-    @SubscribeEvent(priority = EventPriority.HIGH)
-    private fun mcLevelTask(event: LevelTickEvent.Post) {
-        val level = event.level
-        level.processTasks(PPhase.ALL)
-        level.processTasks(PPhase.POST)
+        if (event.phase == TickEvent.Phase.START) {
+            level.processTasks(PPhase.ALL)
+            level.processTasks(PPhase.PRE)
+            level.physicsLevel.requestStep()
+        } else {
+            level.processTasks(PPhase.ALL)
+            level.processTasks(PPhase.POST)
+        }
     }
 
     /**
      * 区块加载时触发地形刚体管理器相关方法
      */
     @SubscribeEvent
-    private fun chunkLoad(event: ChunkEvent.Load) {
+    fun chunkLoad(event: ChunkEvent.Load) {
         val level = event.level as Level
         val physLevel: PhysicsLevel = level.physicsLevel
         physLevel.terrainManager.onChunkLoaded(event.chunk.pos, event.chunk as LevelChunk)
@@ -88,14 +86,14 @@ object PhysicsLevelApplier {
      * 区块卸载时触发地形刚体管理器相关方法
      */
     @SubscribeEvent
-    private fun chunkUnload(event: ChunkEvent.Unload) {
+    fun chunkUnload(event: ChunkEvent.Unload) {
         val level = event.level as Level
         val physLevel: PhysicsLevel = level.physicsLevel
         physLevel.terrainManager.onChunkUnloaded(event.chunk.pos)
     }
 
     @SubscribeEvent
-    private fun chunkTicketUpdate(event: ChunkTicketLevelUpdatedEvent) {
+    fun chunkTicketUpdate(event: ChunkTicketLevelUpdatedEvent) {
         val level = event.level as Level
         val physLevel: PhysicsLevel = level.physicsLevel
         val chunkPos = ChunkPos(event.chunkPos)

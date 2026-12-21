@@ -2,54 +2,95 @@ package cn.solarmoon.spark_core.physics.terrain
 
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.util.FluidCollisionUtil
+import com.google.gson.Gson
+import com.google.gson.JsonElement
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.packs.resources.ResourceManager
-import net.minecraft.server.packs.resources.SimplePreparableReloadListener
+import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener
+import net.minecraft.tags.TagKey
+import net.minecraft.util.GsonHelper
 import net.minecraft.util.profiling.ProfilerFiller
 import net.minecraft.world.level.material.Fluid
-import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.fml.common.EventBusSubscriber
-import net.neoforged.neoforge.event.AddReloadListenerEvent
-import net.neoforged.neoforge.registries.datamaps.DataMapType
-import net.neoforged.neoforge.registries.datamaps.RegisterDataMapTypesEvent
+import net.minecraftforge.event.AddReloadListenerEvent
+import net.minecraftforge.eventbus.api.SubscribeEvent
 
 /**
- * 流体物理属性的 DataMap 注册与缓存失效。
+ * 流体物理属性的 1.20.1 数据加载替代实现（无 DataMap）。
  *
- * 与 [BlockPhysicsDataMaps] 同构，区别在于目标是 `Registries.FLUID`，
- * 且失效时要重建的是 [FluidCollisionUtil] 的**无锁数组表**（物理线程会读它）。
+ * 读取 `data/<namespace>/data_maps/fluid` 下的 JSON 文件，结构与方块数据一致。
+ * 未命中的流体使用 [FluidPhysicsData.DEFAULT]。
  */
-@EventBusSubscriber(modid = SparkCore.MOD_ID)
 object FluidPhysicsDataMaps {
 
-    @JvmField
-    val FLUID_PHYSICS_DATA: DataMapType<Fluid, FluidPhysicsData> = DataMapType.builder(
-        ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "fluid_physics"),
-        Registries.FLUID,
-        FluidPhysicsData.CODEC
-    ).build()
+    private val GSON = Gson()
+    private val DEFAULT = FluidPhysicsData.DEFAULT
 
-    @SubscribeEvent
-    fun register(event: RegisterDataMapTypesEvent) {
-        event.register(FLUID_PHYSICS_DATA)
+    private data class Rules(
+        val byId: Map<ResourceLocation, FluidPhysicsData>,
+        val byTag: Map<TagKey<Fluid>, FluidPhysicsData>
+    )
+
+    @Volatile
+    private var rules = Rules(emptyMap(), emptyMap())
+
+    private val reloadListener = object : SimpleJsonResourceReloadListener(GSON, "data_maps/fluid") {
+        override fun apply(
+            objects: Map<ResourceLocation, JsonElement>,
+            server: ResourceManager,
+            profiler: ProfilerFiller
+        ) {
+            val byId = linkedMapOf<ResourceLocation, FluidPhysicsData>()
+            val byTag = linkedMapOf<TagKey<Fluid>, FluidPhysicsData>()
+
+            for ((source, json) in objects) {
+                try {
+                    val values = json.asJsonObject.getAsJsonObject("values") ?: continue
+                    for ((selector, raw) in values.entrySet()) {
+                        val obj = raw.asJsonObject
+                        val data = FluidPhysicsData(
+                            density = GsonHelper.getAsFloat(obj, "density", DEFAULT.density),
+                            viscosity = GsonHelper.getAsFloat(obj, "viscosity", DEFAULT.viscosity),
+                            dragCoefficient = GsonHelper.getAsFloat(obj, "drag_coefficient", DEFAULT.dragCoefficient),
+                            buoyancyEnabled = GsonHelper.getAsBoolean(obj, "buoyancy_enabled", DEFAULT.buoyancyEnabled),
+                            surfaceBias = GsonHelper.getAsFloat(obj, "surface_bias", DEFAULT.surfaceBias)
+                        )
+                        if (selector.startsWith("#")) {
+                            val id = ResourceLocation.tryParse(selector.substring(1)) ?: continue
+                            byTag[TagKey.create(Registries.FLUID, id)] = data
+                        } else {
+                            val id = ResourceLocation.tryParse(selector) ?: continue
+                            byId[id] = data
+                        }
+                    }
+                } catch (error: Exception) {
+                    SparkCore.LOGGER.warn("解析流体物理数据失败: {}", source, error)
+                }
+            }
+
+            rules = Rules(byId, byTag)
+            SparkCore.LOGGER.info(
+                "已加载流体物理数据: {} 个流体条目, {} 个标签条目",
+                byId.size, byTag.size
+            )
+            FluidCollisionUtil.invalidateFluidCache()
+        }
     }
 
-    /**
-     * 数据包热重载（`/reload`）时重建 [FluidCollisionUtil] 的属性表。
-     *
-     * 注意：reload 后 fluid 的**运行时 id 不保证稳定**，
-     * 下游模组必须丢弃自己缓存的 fluidId（见 `section_fluid_index_plan.md` §10.6）。
-     */
+    @JvmStatic
+    fun getData(fluid: Fluid): FluidPhysicsData? {
+        val current = rules
+        val holder = fluid.builtInRegistryHolder()
+        val id = holder.key().location()
+        current.byId[id]?.let { return it }
+        for ((tag, data) in current.byTag) {
+            if (holder.`is`(tag)) return data
+        }
+        return null
+    }
+
     @SubscribeEvent
     fun onAddReloadListener(event: AddReloadListenerEvent) {
-        event.addListener(object : SimplePreparableReloadListener<Unit>() {
-            override fun prepare(manager: ResourceManager, profiler: ProfilerFiller) {
-                FluidCollisionUtil.invalidateFluidCache()
-            }
-
-            override fun apply(unit: Unit, manager: ResourceManager, profiler: ProfilerFiller) {
-            }
-        })
+        event.addListener(reloadListener)
     }
 }

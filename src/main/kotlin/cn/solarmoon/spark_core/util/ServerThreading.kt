@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.util
 
 import net.minecraft.server.MinecraftServer
-import net.neoforged.neoforge.server.ServerLifecycleHooks
+import net.minecraftforge.server.ServerLifecycleHooks
 import java.util.concurrent.CompletableFuture
 
 
@@ -38,4 +38,3 @@ object ServerThreading {
         return f.get()
     }
 }
-
