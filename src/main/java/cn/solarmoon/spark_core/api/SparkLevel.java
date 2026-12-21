@@ -7,6 +7,7 @@ import cn.solarmoon.spark_core.physics.terrain.ChunkHeightIndex;
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager;
 import cn.solarmoon.spark_core.util.PPhase;
 import cn.solarmoon.spark_core.util.TaskSubmitOffice;
+import kotlin.Unit;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
@@ -15,6 +16,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * <p>SparkCore 对 Level 扩展能力的统一安全访问入口。</p>
@@ -84,11 +86,9 @@ public final class SparkLevel {
     /* ------------------------------------------------------------ */
 
     /**
-     * <p>提交一个带去重 key 的任务。</p>
-     * <p>Submit a deduplicated task with the given key.</p>
-     *
-     * <p>若同一 phase + key 已存在任务，将被覆盖。</p>
-     * <p>If a task with the same phase + key exists, it will be replaced.</p>
+     * <p>提交一个带去重 key 的任务（不返回 future，完成/异常只记录日志）。</p>
+     * <p>Submit a deduplicated task without a future; use
+     * {@link #submitDeduplicatedTaskFuture} to observe completion or cancellation.</p>
      */
     public static void submitDeduplicatedTask(
             @NotNull Level level,
@@ -99,14 +99,15 @@ public final class SparkLevel {
         ((TaskSubmitOffice) level).submitDeduplicatedTask(
                 key, phase, () -> {
                     task.run();
-                    return null;
+                    return Unit.INSTANCE;
                 }
         );
     }
 
     /**
-     * <p>提交一个即时任务。</p>
-     * <p>Submit an immediate task.</p>
+     * <p>提交一个即时任务（不返回 future，完成/异常只记录日志）。</p>
+     * <p>Submit an immediate task without a future; use
+     * {@link #submitImmediateTaskFuture} to observe completion or cancellation.</p>
      */
     public static void submitImmediateTask(
             @NotNull Level level,
@@ -116,9 +117,97 @@ public final class SparkLevel {
         ((TaskSubmitOffice) level).submitImmediateTask(
                 phase, () -> {
                     task.run();
-                    return null;
+                    return Unit.INSTANCE;
                 }
         );
+    }
+
+    /**
+     * <p>提交一个去重延迟任务（不返回 future，完成/异常只记录日志）。</p>
+     * <p>Submit a deduplicated delayed task without a future; use
+     * {@link #submitDelayedTaskFuture} to observe completion or cancellation.</p>
+     */
+    public static void submitDelayedTask(
+            @NotNull Level level,
+            @NotNull String key,
+            @NotNull PPhase phase,
+            int delayTicks,
+            @NotNull Runnable task
+    ) {
+        ((TaskSubmitOffice) level).submitDelayedTask(
+                key, phase, delayTicks, () -> {
+                    task.run();
+                    return Unit.INSTANCE;
+                }
+        );
+    }
+
+    /**
+     * <p>提交一个非去重延迟任务（不返回 future，完成/异常只记录日志）。</p>
+     * <p>Submit a non-deduplicated delayed task without a future; use
+     * {@link #submitDelayedTaskFuture} to observe completion or cancellation.</p>
+     */
+    public static void submitDelayedTask(
+            @NotNull Level level,
+            @NotNull PPhase phase,
+            int delayTicks,
+            @NotNull Runnable task
+    ) {
+        ((TaskSubmitOffice) level).submitDelayedTask(
+                phase, delayTicks, () -> {
+                    task.run();
+                    return Unit.INSTANCE;
+                }
+        );
+    }
+
+    /**
+     * <p>提交一个带去重 key 的任务。</p>
+     * <p>Submit a deduplicated task with the given key.</p>
+     *
+     * <p>若同一 phase + key 已存在任务，将被覆盖。</p>
+     * <p>If a task with the same phase + key exists, it will be replaced.</p>
+     *
+     * <p>返回的 future 在任务执行完成时完成；被覆盖的旧任务若尚未开始，
+     * 其 future 会以 CancellationException 异常完成。取消返回的 future
+     * 可在任务开始前跳过任务。</p>
+     *
+     * @return 任务完成时完成的 future / future completed when the task finishes
+     */
+    public static @NotNull CompletableFuture<Void> submitDeduplicatedTaskFuture(
+            @NotNull Level level,
+            @NotNull String key,
+            @NotNull PPhase phase,
+            @NotNull Runnable task
+    ) {
+        return toVoidFuture(((TaskSubmitOffice) level).submitDeduplicatedTaskFuture(
+                key, phase, () -> {
+                    task.run();
+                    return Unit.INSTANCE;
+                }
+        ));
+    }
+
+    /**
+     * <p>提交一个即时任务。</p>
+     * <p>Submit an immediate task.</p>
+     *
+     * <p>返回的 future 在任务执行完成时完成；任务抛出的异常会原样作为
+     * future 的异常完成原因。取消返回的 future 可在任务开始前跳过任务。</p>
+     *
+     * @return 任务完成时完成的 future / future completed when the task finishes
+     */
+    public static @NotNull CompletableFuture<Void> submitImmediateTaskFuture(
+            @NotNull Level level,
+            @NotNull PPhase phase,
+            @NotNull Runnable task
+    ) {
+        return toVoidFuture(((TaskSubmitOffice) level).submitImmediateTaskFuture(
+                phase, () -> {
+                    task.run();
+                    return Unit.INSTANCE;
+                }
+        ));
     }
 
     /**
@@ -132,20 +221,22 @@ public final class SparkLevel {
      * @param phase      任务执行阶段 / task execution phase
      * @param delayTicks 延迟 tick 数 / delay in ticks (processTasks calls)
      * @param task       要执行的任务 / task to run
+     * @return 任务完成时完成的 future；被覆盖的旧任务 future 以 CancellationException 异常完成
+     *         / future completed when the task finishes
      */
-    public static void submitDelayedTask(
+    public static @NotNull CompletableFuture<Void> submitDelayedTaskFuture(
             @NotNull Level level,
             @NotNull String key,
             @NotNull PPhase phase,
             int delayTicks,
             @NotNull Runnable task
     ) {
-        ((TaskSubmitOffice) level).submitDelayedTask(
+        return toVoidFuture(((TaskSubmitOffice) level).submitDelayedTaskFuture(
                 key, phase, delayTicks, () -> {
                     task.run();
-                    return null;
+                    return Unit.INSTANCE;
                 }
-        );
+        ));
     }
 
     /**
@@ -156,19 +247,20 @@ public final class SparkLevel {
      * @param phase      任务执行阶段 / task execution phase
      * @param delayTicks 延迟 tick 数 / delay in ticks (processTasks calls)
      * @param task       要执行的任务 / task to run
+     * @return 任务完成时完成的 future / future completed when the task finishes
      */
-    public static void submitDelayedTask(
+    public static @NotNull CompletableFuture<Void> submitDelayedTaskFuture(
             @NotNull Level level,
             @NotNull PPhase phase,
             int delayTicks,
             @NotNull Runnable task
     ) {
-        ((TaskSubmitOffice) level).submitDelayedTask(
+        return toVoidFuture(((TaskSubmitOffice) level).submitDelayedTaskFuture(
                 phase, delayTicks, () -> {
                     task.run();
-                    return null;
+                    return Unit.INSTANCE;
                 }
-        );
+        ));
     }
 
     /**
@@ -180,6 +272,27 @@ public final class SparkLevel {
             @NotNull PPhase phase
     ) {
         ((TaskSubmitOffice) level).processTasks(phase);
+    }
+
+    /**
+     * <p>将 Kotlin 侧的 {@code CompletableFuture<Unit>} 适配为 Java 惯例的
+     * {@code CompletableFuture<Void>}，同时保留双向取消语义。</p>
+     */
+    private static @NotNull CompletableFuture<Void> toVoidFuture(@NotNull CompletableFuture<Unit> source) {
+        CompletableFuture<Void> target = new CompletableFuture<>();
+        source.whenComplete((ignored, error) -> {
+            if (error == null) {
+                target.complete(null);
+            } else {
+                target.completeExceptionally(error);
+            }
+        });
+        target.whenComplete((ignored, error) -> {
+            if (target.isCancelled()) {
+                source.cancel(false);
+            }
+        });
+        return target;
     }
 
     /* ------------------------------------------------------------ */

@@ -281,7 +281,7 @@
 ### TaskSubmitOffice（任务提交办公室）
 
 - **职责**：提供分阶段的任务调度机制
-- **描述**：允许在 GameTick 的特定阶段（Phase）提交和延迟执行任务，支持去重和即时任务两种模式。PhysicsLevel 和 LevelPatch 都实现了此接口。
+- **描述**：允许在 GameTick 的特定阶段（Phase）提交和延迟执行任务，支持去重和即时任务两种模式。PhysicsLevel 和 LevelPatch 都实现了此接口。原名提交方法保持 fire-and-forget（返回 `Unit`/`void`）；需要观察完成、取消或异常时使用 `submitDeduplicatedTaskFuture`、`submitImmediateTaskFuture`、`submitDelayedTaskFuture`，它们返回在任务结束时完成的 `CompletableFuture`，取消 future 可在任务开始前跳过任务。
 - **关键类**：
   - `cn.solarmoon.spark_core.util.TaskSubmitOffice` — 任务提交办公室接口
   - `cn.solarmoon.spark_core.util.PPhase` — 任务阶段枚举，定义任务在哪个 tick 阶段执行

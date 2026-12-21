@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.api.processTasks
 import cn.solarmoon.spark_core.event.PhysicsLevelInitEvent
 import cn.solarmoon.spark_core.mixin_interface.ILevelMixin
 import cn.solarmoon.spark_core.util.PPhase
+import cn.solarmoon.spark_core.util.TaskSubmitOffice
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
@@ -42,6 +43,7 @@ object PhysicsLevelApplier {
     private fun unLoad(event: LevelEvent.Unload) {
         val level = event.level
         if (level is Level) {
+            (level as? TaskSubmitOffice)?.closeTaskOffice("Minecraft Level unloaded")
             level.physicsLevel.close()
         }
     }

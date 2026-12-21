@@ -3,9 +3,11 @@ package cn.solarmoon.spark_core.api
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.physics.terrain.ChunkHeightIndex
 import cn.solarmoon.spark_core.util.PPhase
+import cn.solarmoon.spark_core.util.TaskSubmitOffice
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
+import java.util.concurrent.CompletableFuture
 
 /**
  * <p>获取 Level 的 PhysicsLevel。</p>
@@ -22,35 +24,62 @@ val Level.physicsLevelOrNull: PhysicsLevel?
     get() = SparkLevel.getPhysicsLevelOrNull(this)
 
 /**
- * <p>提交一个去重任务。</p>
- * <p>Submit a deduplicated task.</p>
+ * <p>提交一个去重即时任务（不返回 future，完成/异常只记录日志）。</p>
+ * <p>Submit a deduplicated immediate task without a future. Use
+ * [submitDeduplicatedTaskFuture] to observe completion, cancellation or failure.</p>
  */
 fun Level.submitDeduplicatedTask(
     key: String,
     phase: PPhase,
     task: () -> Unit
 ) {
-    SparkLevel.submitDeduplicatedTask(
-        this, key, phase, Runnable(task)
-    )
+    SparkLevel.submitDeduplicatedTask(this, key, phase, Runnable(task))
 }
 
 /**
- * <p>提交一个即时任务。</p>
- * <p>Submit an immediate task.</p>
+ * <p>提交一个去重即时任务，返回任务完成时完成的 future。</p>
+ * <p>Submit a deduplicated immediate task; the returned future completes when the task finishes.</p>
+ *
+ * 返回的 future 在任务执行完成时完成；被覆盖且尚未开始的旧任务 future 以
+ * [java.util.concurrent.CancellationException] 异常完成。
+ * 取消返回的 future 可在任务开始前跳过任务。
+ */
+fun Level.submitDeduplicatedTaskFuture(
+    key: String,
+    phase: PPhase,
+    task: () -> Unit
+): CompletableFuture<Unit> =
+    (this as TaskSubmitOffice).submitDeduplicatedTaskFuture(key, phase, task)
+
+/**
+ * <p>提交一个即时任务（不返回 future，完成/异常只记录日志）。</p>
+ * <p>Submit an immediate task without a future. Use [submitImmediateTaskFuture] to observe
+ * completion, cancellation or failure.</p>
  */
 fun Level.submitImmediateTask(
     phase: PPhase = PPhase.ALL,
     task: () -> Unit
 ) {
-    SparkLevel.submitImmediateTask(
-        this, phase, Runnable(task)
-    )
+    SparkLevel.submitImmediateTask(this, phase, Runnable(task))
 }
 
 /**
- * <p>提交一个去重延迟任务，将在 processTasks(phase) 被调用 [delayTicks] 次后执行。</p>
- * <p>Submit a deduplicated delayed task that executes after N processTasks(phase) calls.</p>
+ * <p>提交一个即时任务，返回任务完成时完成的 future。</p>
+ * <p>Submit an immediate task; the returned future completes when the task finishes.</p>
+ *
+ * 返回的 future 在任务执行完成时完成；任务异常会原样作为 future 的异常完成原因。
+ * 取消返回的 future 可在任务开始前跳过任务。
+ */
+fun Level.submitImmediateTaskFuture(
+    phase: PPhase = PPhase.ALL,
+    task: () -> Unit
+): CompletableFuture<Unit> =
+    (this as TaskSubmitOffice).submitImmediateTaskFuture(phase, task)
+
+/**
+ * <p>提交一个去重延迟任务（不返回 future，完成/异常只记录日志）。</p>
+ * <p>Submit a deduplicated delayed task without a future. Use [submitDelayedTaskFuture] to
+ * observe completion, cancellation or failure.</p>
  *
  * <p>同一 phase + key 会覆盖旧的延迟任务（去重）。</p>
  * <p>Same phase + key will overwrite the previous delayed task (dedup).</p>
@@ -61,24 +90,53 @@ fun Level.submitDelayedTask(
     delayTicks: Int,
     task: () -> Unit
 ) {
-    SparkLevel.submitDelayedTask(
-        this, key, phase, delayTicks, Runnable(task)
-    )
+    SparkLevel.submitDelayedTask(this, key, phase, delayTicks, Runnable(task))
 }
 
 /**
- * <p>提交一个非去重延迟任务，每次调用均新增，互不覆盖。</p>
- * <p>Submit a non-deduplicated delayed task; each call adds a new independent task.</p>
+ * <p>提交一个去重延迟任务，将在 processTasks(phase) 被调用 [delayTicks] 次后执行，
+ * 返回任务完成时完成的 future。</p>
+ * <p>Submit a deduplicated delayed task that executes after N processTasks(phase) calls.</p>
+ *
+ * <p>同一 phase + key 会覆盖旧的延迟任务（去重）。</p>
+ * <p>Same phase + key will overwrite the previous delayed task (dedup).</p>
+ *
+ * 返回的 future 在任务执行完成时完成；被覆盖且尚未开始的旧延迟任务 future
+ * 以 [java.util.concurrent.CancellationException] 异常完成。
+ */
+fun Level.submitDelayedTaskFuture(
+    key: String,
+    phase: PPhase,
+    delayTicks: Int,
+    task: () -> Unit
+): CompletableFuture<Unit> =
+    (this as TaskSubmitOffice).submitDelayedTaskFuture(key, phase, delayTicks, task)
+
+/**
+ * <p>提交一个非去重延迟任务（不返回 future，完成/异常只记录日志）。</p>
+ * <p>Submit a non-deduplicated delayed task without a future. Use [submitDelayedTaskFuture]
+ * to observe completion, cancellation or failure.</p>
  */
 fun Level.submitDelayedTask(
     phase: PPhase,
     delayTicks: Int,
     task: () -> Unit
 ) {
-    SparkLevel.submitDelayedTask(
-        this, phase, delayTicks, Runnable(task)
-    )
+    SparkLevel.submitDelayedTask(this, phase, delayTicks, Runnable(task))
 }
+
+/**
+ * <p>提交一个非去重延迟任务，每次调用均新增，互不覆盖，返回任务完成时完成的 future。</p>
+ * <p>Submit a non-deduplicated delayed task; each call adds a new independent task.</p>
+ *
+ * 返回的 future 在任务执行完成时完成；取消返回的 future 可在任务开始前跳过任务。
+ */
+fun Level.submitDelayedTaskFuture(
+    phase: PPhase,
+    delayTicks: Int,
+    task: () -> Unit
+): CompletableFuture<Unit> =
+    (this as TaskSubmitOffice).submitDelayedTaskFuture(phase, delayTicks, task)
 
 /**
  * <p>处理指定阶段的任务。</p>

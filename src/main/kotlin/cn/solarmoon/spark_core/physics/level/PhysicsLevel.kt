@@ -27,7 +27,6 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
 import net.neoforged.neoforge.common.NeoForge
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -124,10 +123,7 @@ abstract class PhysicsLevel(
     lateinit var world: PhysicsWorld
         private set
     val hostManager = ConcurrentHashMap<PhysicsHost, MutableMap<String, PhysicsCollisionObject>>()
-    override val taskMap = ConcurrentHashMap<PPhase, ConcurrentHashMap<String, () -> Unit>>()
-    override val immediateQueue = ConcurrentHashMap<PPhase, ConcurrentLinkedDeque<() -> Unit>>()
-    override val delayedTaskMap = ConcurrentHashMap<PPhase, ConcurrentHashMap<String, DelayedTask>>()
-    override val delayedTaskQueue = ConcurrentHashMap<PPhase, ConcurrentLinkedDeque<DelayedTask>>()
+    override val taskState = TaskSubmitState()
     @Volatile
     var lastStepTickTime = 0L
     @Volatile
@@ -445,6 +441,7 @@ abstract class PhysicsLevel(
      * 在 Minecraft 维度主线程关闭物理系统，并清理快照空间。
      */
     override fun close() {
+        closeTaskOffice("PhysicsLevel '$name' closed")
         val closingSnapshot = snapshot ?: return
         stopRuntime()
         restartRequested.set(false)
