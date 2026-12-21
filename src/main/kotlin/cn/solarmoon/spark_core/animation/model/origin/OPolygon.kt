@@ -19,7 +19,10 @@ data class OPolygon(
     val isBoxUv: Boolean
 ) {
 
-    val normal get() = direction.step()
+    // 镜像会交换实际面的位置。保留对外返回副本，渲染时直接读取缓存。
+    internal val geometricNormal: Vector3f
+    internal val corners = OVertexSet.indicesForQuad(direction, isBoxUv, mirror)
+    val normal get() = Vector3f(geometricNormal)
 
     /** 四个原始 UV 值全零时视为缺面；从纹理原点开始但有非零范围的面仍然存在。 */
     internal val hasUv get() = u1 != 0f || u2 != 0f || v1 != 0f || v2 != 0f
@@ -41,8 +44,6 @@ data class OPolygon(
                 val tempWidth = u2
                 u2 = u1
                 u1 = tempWidth
-            } else {
-                normal.mul(-1f, 1f, 1f)
             }
 
             vertexes[1] = vertexes[1].remap(u1 / textureWidth, v1 / textureHeight)
@@ -54,8 +55,6 @@ data class OPolygon(
                 val tempWidth = u2
                 u2 = u1
                 u1 = tempWidth
-            } else {
-                normal.mul(-1f, 1f, 1f)
             }
 
             vertexes[0] = vertexes[0].remap(u1 / textureWidth, v1 / textureHeight)
@@ -64,28 +63,12 @@ data class OPolygon(
             vertexes[3] = vertexes[3].remap(u1 / textureWidth, v2 / textureHeight)
         }
 
-        // 计算顶点包围盒，粗略估算多边形尺寸
-        var minX = Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var minZ = Float.MAX_VALUE
-        var maxX = Float.MIN_VALUE
-        var maxY = Float.MIN_VALUE
-        var maxZ = Float.MIN_VALUE
-
-        for (vertex in vertexes) {
-            if (vertex.x < minX) minX = vertex.x
-            if (vertex.y < minY) minY = vertex.y
-            if (vertex.z < minZ) minZ = vertex.z
-            if (vertex.x > maxX) maxX = vertex.x
-            if (vertex.y > maxY) maxY = vertex.y
-            if (vertex.z > maxZ) maxZ = vertex.z
-        }
-
-        val width = maxX - minX
-        val height = maxY - minY
-        val depth = maxZ - minZ
-
-        size = kotlin.math.sqrt(width * width + height * height + depth * depth)
+        // Cube 的矩形面由对角线确定尺寸。零厚度方块的侧边可能退化为一条线。
+        val (a, b, c) = vertexes
+        val diagonal = Vector3f(c.x - a.x, c.y - a.y, c.z - a.z)
+        size = diagonal.length()
+        val cross = Vector3f(b.x - a.x, b.y - a.y, b.z - a.z).cross(diagonal)
+        geometricNormal = if (cross.lengthSquared() > 0f) cross.normalize() else direction.step()
 
         // 计算多边形中心位置
         center = Vector3f()
@@ -172,7 +155,8 @@ data class OPolygon(
                     vertexSet.verticesForQuad(direction, false, cube.mirror),
                     0f, 0f,
                     0f, 0f,
-                    0f, 0f,
+                    cube.textureWidth.coerceAtLeast(1).toFloat(),
+                    cube.textureHeight.coerceAtLeast(1).toFloat(),
                     cube.mirror,
                     direction,
                     false

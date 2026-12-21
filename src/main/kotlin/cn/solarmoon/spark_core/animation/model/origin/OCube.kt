@@ -4,8 +4,6 @@ import cn.solarmoon.spark_core.compat.accelerated_rendering.ARCompat
 import cn.solarmoon.spark_core.compat.sodium.SodiumCompat
 import cn.solarmoon.spark_core.util.SerializeHelper
 import cn.solarmoon.spark_core.util.div
-import cn.solarmoon.spark_core.animation.CameraHelper
-import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.serialization.Codec
@@ -22,7 +20,6 @@ import org.joml.Matrix3f
 import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3f
-import kotlin.math.tan
 
 data class OCube(
     var originPos: Vec3,
@@ -127,18 +124,15 @@ data class OCube(
 
     /** 将面定义的光照法线换到骨骼输入空间，不执行面向修正或渲染剔除。 */
     internal fun transformLocalNormal(polygon: OPolygon, dest: Vector3f): Vector3f =
-        cachedLocalNormalMatrix.transform(polygon.normal, dest)
+        cachedLocalNormalMatrix.transform(polygon.geometricNormal, dest)
 
     /** 用于渲染顶点的临时变量，避免大量新建对象 */
-    private val tmpPos = Vector3f()
     private val tmpFinalNormalM3 = Matrix3f()
     private val tmpNormal = Vector3f()
     private val tmpBoneM4 = Matrix4f()
-    private val tmpBoneM3 = Matrix3f()
 
     /**
      * 在客户端渲染各个顶点
-     * 面剔除参考自 https://github.com/TartaricAcid/TouhouLittleMaid/blob/cabcd1f3/src/main/java/com/github/tartaricacid/touhoulittlemaid/compat/sodium/SodiumGeoRenderer.java
      * @param force 是否跳过面剔除强制渲染无UV的面（如HitBox调试方块）
      * @param skipAcceleration 是否跳过 AR/Sodium 加速管线（用于FBO等需要立即提交顶点的场景）
      */
@@ -157,96 +151,51 @@ data class OCube(
                 this, poseStack, buffer, packedLight, packedOverlay, color
             )
         ) return // 优先使用加速渲染管线绘制
-//        if (!skipAcceleration && SodiumCompat.IS_LOADED && SodiumCompat.renderCube(
-//                this, poseStack, buffer, packedLight, packedOverlay, color
-//            )
-//        ) return // 次级：Sodium 顶点缓冲快写 TODO: 有问题
-        tmpBoneM4.set(poseStack.last().pose())
-        tmpBoneM3.set(poseStack.last().normal())
+        if (!force && !skipAcceleration && !ARCompat.IS_LOADED && SodiumCompat.IS_LOADED &&
+            SodiumCompat.renderCube(this, poseStack, buffer, packedLight, packedOverlay, color)
+        ) return
+        val pose = poseStack.last()
+        val culling = if (force) null else FaceCulling.current(buffer)
+        emit(pose.pose(), pose.normal(), buffer, packedLight, packedOverlay, color, force, culling)
+    }
 
-        tmpBoneM4.mul(buildLocalTransformMatrix())
-        // 计算矩阵的缩放因子平方用于剔除过小面（最大值）
-        val m = tmpBoneM4
-        val lenSqX = m.m00() * m.m00() + m.m10() * m.m10() + m.m20() * m.m20()
-        val lenSqY = m.m01() * m.m01() + m.m11() * m.m11() + m.m21() * m.m21()
-        val lenSqZ = m.m02() * m.m02() + m.m12() * m.m12() + m.m22() * m.m22()
-        val maxScaleSq = maxOf(lenSqX, lenSqY, lenSqZ)
-        if (maxScaleSq == 0f) return // 不渲染0尺寸的块
-        val thresholdSq = getCurrentThresholdSq() // 考虑Fov的像素尺寸阈值
-        tmpFinalNormalM3.set(tmpBoneM3)
-        tmpFinalNormalM3.mul(buildLocalNormalMatrix())
+    @OnlyIn(Dist.CLIENT)
+    internal fun emit(
+        position: Matrix4f, normal: Matrix3f, buffer: VertexConsumer,
+        packedLight: Int, packedOverlay: Int, color: Int, force: Boolean, culling: FaceCulling?
+    ) {
+        val m = position.mul(cachedLocalTransformMatrix, tmpBoneM4)
+        if (m.m00() == 0f && m.m01() == 0f && m.m02() == 0f &&
+            m.m10() == 0f && m.m11() == 0f && m.m12() == 0f &&
+            m.m20() == 0f && m.m21() == 0f && m.m22() == 0f) return
+        val corners = transformedCorners.get()
+        for (i in corners.indices) {
+            val v = vertices.corners[i]
+            m.transformPosition(v.x, v.y, v.z, corners[i])
+        }
+        val projected = culling != null && culling.projectCube(corners)
+        normal.mul(cachedLocalNormalMatrix, tmpFinalNormalM3)
         for (i in polygonSet.indices) {
             val polygon = polygonSet[i]
+            if (!force && (!polygon.hasUv || (projected && culling.rejectQuad(polygon)))) continue
 
-            // 1. 静态 UV 剔除；强制绘制仍可显示缺面。
-            if (!force && !polygon.hasUv) continue
-
-            // 计算视图空间法线
-            tmpFinalNormalM3.transform(polygon.normal, tmpNormal)
-            tmpNormal.normalize()
-            fixInvertedFlatCube(tmpNormal)
-            // 2. 动态背面剔除 (Backface Culling)
-            if (!force && polygon.vertexes.isNotEmpty()) {
-                val dotProduct: Float
-                // 检测是否为正交投影 (GUI/Inventory)
-                if (RenderSystem.getModelViewMatrix().m32() != 0f) {
-                    // 正交模式：视线是平行的
-                    // 在 View Space 中，相机看向 -Z 方向
-                    // 法线在 Z 轴上的投影直接反映了它是否面向屏幕
-                    // 如果点积 >= 0，说明面背对相机，直接跳过渲染该面
-                    if (-tmpNormal.z >= 0f) {
-                        continue
-                    }
-                } else {
-                    // 透视模式：使用缓存的多边形中心
-                    // 将中心点转换到 View Space
-                    tmpBoneM4.transformPosition(polygon.center, tmpPos)
-                    val camDisSqr = tmpPos.lengthSquared() // 记录相机距离
-                    tmpPos.normalize() // 归一化以便于衡量面投影面积变化
-                    // 计算视线向量 (也就是 tmpPos 自身) 与法线的点积
-                    dotProduct = tmpPos.x() * tmpNormal.x + tmpPos.y() * tmpNormal.y + tmpPos.z() * tmpNormal.z
-                    // 如果点积 >= 0，说明面背对相机，直接跳过渲染该面
-                    if (dotProduct >= 0f) {
-                        continue
-                    }
-                    if (-dotProduct * polygon.size * polygon.size * maxScaleSq / camDisSqr < thresholdSq)
-                        continue // 剔除过小的面
-                }
-            }
-            for (vertex in polygon.vertexes) {
-                tmpBoneM4.transformPosition(vertex.x, vertex.y, vertex.z, tmpPos)
+            tmpFinalNormalM3.transform(polygon.geometricNormal, tmpNormal)
+            val lengthSq = tmpNormal.lengthSquared()
+            if (lengthSq > 0f && lengthSq.isFinite()) tmpNormal.normalize() else tmpNormal.set(polygon.geometricNormal)
+            for (j in polygon.vertexes.indices) {
+                val vertex = polygon.vertexes[j]
+                val tmpPos = corners[polygon.corners[j]]
                 buffer.addVertex(
-                    tmpPos.x(), tmpPos.y(), tmpPos.z(), color,
-                    vertex.u, vertex.v,
-                    packedOverlay, packedLight,
-                    tmpNormal.x, tmpNormal.y, tmpNormal.z
+                    tmpPos.x, tmpPos.y, tmpPos.z, color, vertex.u, vertex.v,
+                    packedOverlay, packedLight, tmpNormal.x, tmpNormal.y, tmpNormal.z
                 )
             }
         }
     }
 
-    @OnlyIn(Dist.CLIENT)
-    private fun getCurrentThresholdSq(): Float {
-        val threshold = 1 // 面积小于1像素时不渲染
-        val fov = CameraHelper.fov // 垂直FOV，单位度
-        val tanHalfFov = tan(Math.toRadians(fov / 2.0)).toFloat()
-        val screenHeight = CameraHelper.screenHeight
-        val factor = (threshold * 2 * tanHalfFov) / screenHeight
-        return factor * factor
-    }
-
-    private fun fixInvertedFlatCube(normal: Vector3f) {
-        if (normal.x < 0 && (size.y == 0.0 || size.z == 0.0))
-            normal.set(0f, 1f, 0f)
-
-        if (normal.y < 0 && (size.x == 0.0 || size.z == 0.0))
-            normal.set(0f, 1f, 0f)
-
-        if (normal.z < 0 && (size.x == 0.0 || size.y == 0.0))
-            normal.set(0f, 1f, 0f)
-    }
-
     companion object {
+        private val transformedCorners = ThreadLocal.withInitial { Array(8) { Vector3f() } }
+
         @JvmStatic
         val CODEC: Codec<OCube> = RecordCodecBuilder.create {
             it.group(

@@ -79,12 +79,21 @@ data class OMesh(
         force: Boolean = false,
         skipAcceleration: Boolean = false
     ) {
+        emit(matrix4f, normal3f, buffer, packedLight, packedOverlay, color, if (force) null else FaceCulling.current(buffer))
+    }
+
+    @OnlyIn(Dist.CLIENT)
+    internal fun emit(
+        matrix4f: Matrix4f, normal3f: Matrix3f, buffer: VertexConsumer,
+        packedLight: Int, packedOverlay: Int, color: Int, culling: FaceCulling?
+    ) {
         if (matrix4f.m00() == 0f && matrix4f.m01() == 0f && matrix4f.m02() == 0f &&
             matrix4f.m10() == 0f && matrix4f.m11() == 0f && matrix4f.m12() == 0f &&
             matrix4f.m20() == 0f && matrix4f.m21() == 0f && matrix4f.m22() == 0f) return
 
+        culling?.transform(matrix4f)
         for (polygon in polygons) {
-            polygon.forEachRenderQuadVertex { vertex ->
+            fun emit(vertex: OMeshVertex) {
                 // 每个面角都有自己的法线。非均匀缩放后重归一化，奇异变换下避免提交 NaN。
                 val n = vertex.normal
                 normal3f.transform(n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), tmpNormal)
@@ -112,9 +121,16 @@ data class OMesh(
                     tmpNormal.x(), tmpNormal.y(), tmpNormal.z()
                 )
             }
+            polygon.forEachFanTriangle { _, a, b, c ->
+                if (culling?.rejectTriangle(a.position, b.position, c.position) == true) return@forEachFanTriangle
+                emit(a)
+                emit(b)
+                emit(c)
+                emit(c)
+            }
         }
     }
-    
+
     companion object {
         /**
          * 从基岩版模型原始数据构建OMesh

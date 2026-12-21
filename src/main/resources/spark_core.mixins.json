@@ -22,6 +22,8 @@
     "terrain.ServerLevelMixin"
   ],
   "client": [
+    "animation.EntityBufferMixin",
+    "animation.EntityBufferSourceMixin",
     "animation.ModelDecalLevelRendererMixin",
     "animation.humanoid.first_person.CameraMixin",
     "animation.humanoid.first_person.EntityRenderDispatcherMixin",

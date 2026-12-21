@@ -2,6 +2,7 @@ package cn.solarmoon.spark_core.animation.renderer
 
 import cn.solarmoon.spark_core.animation.IAnimatable
 import cn.solarmoon.spark_core.animation.model.ModelPose
+import cn.solarmoon.spark_core.animation.model.origin.FaceCulling
 import cn.solarmoon.spark_core.animation.model.origin.OBone
 import cn.solarmoon.spark_core.animation.model.origin.OModel
 import cn.solarmoon.spark_core.compat.accelerated_rendering.ARCompat
@@ -29,6 +30,7 @@ fun OBone.render(
     force: Boolean = false,
     skipAcceleration: Boolean = false // 是否跳过 AR/Sodium 加速管线（用于FBO等需要立即提交顶点的场景）
 ) {
+    if (cubes.isEmpty() && mesh == null) return
     val position: Matrix4f
     val normal: Matrix3f
     if (pose.sourceOrigin.getBone(name) === this) {
@@ -55,13 +57,15 @@ fun OBone.render(
         return
     }
 
-//    // 次级：Sodium / Embeddium 顶点缓冲快写 —— 合批后一次提交，无逐顶点JNI开销 TODO: 位姿不对，需要排查
-//    if (!skipAcceleration && SodiumCompat.IS_LOADED && SodiumCompat.renderBone(
-//            this, worldM4, worldM3, buffer, packedLight, packedOverlay, color
-//        )
-//    ) {
-//        return
-//    }
+    if (!ARCompat.IS_LOADED) {
+        if (!force && !skipAcceleration && SodiumCompat.IS_LOADED && SodiumCompat.renderBone(
+                this, worldM4, worldM3, buffer, packedLight, packedOverlay, color
+            )
+        ) return
+        emit(worldM4, worldM3, buffer, packedLight, packedOverlay, color, force,
+            if (force) null else FaceCulling.current(buffer))
+        return
+    }
 
     // 回退：逐个cube渲染（含ARCubeRenderer的cube级加速 + 传统立即模式）
     poseStack.pushPose()
@@ -91,6 +95,23 @@ fun OBone.render(
         skipAcceleration
     )
     poseStack.popPose()
+}
+
+/** 普通与 Sodium 只在最终写入时分流，整根骨骼共用本次绘制的视图和投影。 */
+internal fun OBone.emit(
+    position: Matrix4f, normal: Matrix3f, buffer: VertexConsumer,
+    light: Int, overlay: Int, color: Int, force: Boolean, culling: FaceCulling?
+) {
+    if (!force) {
+        bakedGeometry.emit(position, normal, buffer, light, overlay, color, culling)
+        return
+    }
+
+    // 组装、命中回放等仍能独立使用原始方块。强制绘制还需要无 UV 面。
+    for (i in cubes.indices) {
+        cubes[i].emit(position, normal, buffer, light, overlay, color, true, null)
+    }
+    mesh?.emit(position, normal, buffer, light, overlay, color, null)
 }
 
 @JvmOverloads

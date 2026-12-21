@@ -24,27 +24,39 @@ data class OVertexSet(
         OVertex((origin.x + size.x + inflate).toFloat(), (origin.y - inflate).toFloat(), (origin.z + size.z + inflate).toFloat())
     )
 
-    val quadWest get() = arrayOf(this.topRightBack, this.topLeftBack, this.bottomLeftBack, this.bottomRightBack)
+    internal val corners = arrayOf(
+        bottomLeftBack, bottomRightBack, topLeftBack, topRightBack,
+        topLeftFront, topRightFront, bottomLeftFront, bottomRightFront
+    )
 
-    val quadEast get() = arrayOf(this.topLeftFront, this.topRightFront, this.bottomRightFront, this.bottomLeftFront)
+    private fun vertices(indices: IntArray) = Array(4) { corners[indices[it]] }
 
-    val quadNorth get() = arrayOf(this.topLeftBack, this.topLeftFront, this.bottomLeftFront, this.bottomLeftBack)
+    val quadWest get() = vertices(west)
+    val quadEast get() = vertices(east)
+    val quadNorth get() = vertices(north)
+    val quadSouth get() = vertices(south)
+    val quadUp get() = vertices(up)
+    val quadDown get() = vertices(down)
 
-    val quadSouth get() = arrayOf(this.topRightFront, this.topRightBack, this.bottomRightBack, this.bottomRightFront)
+    fun verticesForQuad(direction: Direction, boxUV: Boolean, mirror: Boolean) =
+        vertices(indicesForQuad(direction, boxUV, mirror))
 
-    val quadUp get() = arrayOf(this.topRightBack, this.topRightFront, this.topLeftFront, this.topLeftBack)
+    companion object {
+        // 渲染与剔除使用同一组角点索引。UV 重映射会复制顶点，不能依赖对象身份。
+        private val west = intArrayOf(3, 2, 0, 1)
+        private val east = intArrayOf(4, 5, 7, 6)
+        private val north = intArrayOf(2, 4, 6, 0)
+        private val south = intArrayOf(5, 3, 1, 7)
+        private val up = intArrayOf(3, 5, 4, 2)
+        private val down = intArrayOf(0, 6, 7, 1)
 
-    val quadDown get() = arrayOf(this.bottomLeftBack, this.bottomLeftFront, this.bottomRightFront, this.bottomRightBack)
-
-    fun verticesForQuad(direction: Direction, boxUV: Boolean, mirror: Boolean): Array<OVertex> {
-        return when (direction) {
-            Direction.WEST -> if (mirror) quadEast else quadWest
-            Direction.EAST -> if (mirror) quadWest else quadEast
-            Direction.NORTH -> quadNorth
-            Direction.SOUTH -> quadSouth
-            Direction.UP -> if (mirror && !boxUV) quadDown else quadUp
-            Direction.DOWN -> if (mirror && !boxUV) quadUp else quadDown
+        internal fun indicesForQuad(direction: Direction, boxUV: Boolean, mirror: Boolean) = when (direction) {
+            Direction.WEST -> if (mirror) east else west
+            Direction.EAST -> if (mirror) west else east
+            Direction.NORTH -> north
+            Direction.SOUTH -> south
+            Direction.UP -> if (mirror && !boxUV) down else up
+            Direction.DOWN -> if (mirror && !boxUV) up else down
         }
     }
-
 }

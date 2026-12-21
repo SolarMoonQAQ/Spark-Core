@@ -4,6 +4,7 @@
   "package": "cn.solarmoon.spark_core.mixin_iris",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "SegmentedBufferBuilderMixin",
     "ShadowRendererMixin"
   ]
 }

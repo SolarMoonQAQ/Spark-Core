@@ -27,6 +27,10 @@ data class OBone @JvmOverloads constructor(
 
     lateinit var rootModel: OModel
 
+    /** 只缓存这份模型定义的局部几何，模型实例、姿态和内容包的下一代模型均不写入。 */
+    @delegate:Transient
+    internal val bakedGeometry by lazy { BakedBoneGeometry.bake(this) }
+
     init {
         require(ikWeight in 0f..1f) { "Bone $name has invalid ik_weight $ikWeight" }
         cubes.forEach { it.rootBone = this }
