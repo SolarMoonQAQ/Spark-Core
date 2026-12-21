@@ -34,3 +34,6 @@ gradlew.bat
 .kotlin
 /bin/
 /fmod/
+
+# 实验用 Quickprof native：仅用于物理热点测量，不提交、不随包发布
+/tools/native/quickprof/

@@ -1,7 +1,7 @@
 @echo off
 rem Build the DpMt (double precision, multithreaded) Windows DLL from a Libbulletjme source tree.
 rem
-rem Usage: build-libbulletjme-dpmt.bat <libbulletjme-source-root> <output-dir>
+rem Usage: build-libbulletjme-dpmt.bat <libbulletjme-source-root> <output-dir> [quickprof]
 rem
 rem Requires: Visual Studio 2022 with the C++ workload, a JDK 21 pointed to by JAVA_HOME.
 rem The Libbulletjme Gradle build (gradle cpp plugin) needs vswhere.exe or the VS registry
@@ -16,6 +16,12 @@ if "%~1"=="" (
 set "SRCROOT=%~1"
 for %%I in ("%~1") do set "SRCROOT=%%~fI"
 if "%~2"=="" ( set "OUT=%CD%\out" ) else ( for %%I in ("%~2") do set "OUT=%%~fI" )
+if not "%~3"=="" if /i not "%~3"=="quickprof" (
+  echo Unknown option "%~3", expected "quickprof"
+  exit /b 2
+)
+set "PROFILE_DEFINE="
+if /i "%~3"=="quickprof" set "PROFILE_DEFINE=/DBT_ENABLE_PROFILE"
 set "NATIVE=%SRCROOT%\src\main\native"
 
 if not defined JAVA_HOME (
@@ -52,7 +58,8 @@ if errorlevel 1 (
 
 echo === cl ===
 rem /MT: static CRT, matching the prebuilt Libbulletjme DLLs (they import no MSVCP140)
-cl /nologo /c /MP /EHsc /MT /O2 /Ob3 /openmp /DWIN32 /DNDEBUG /DBT_USE_DOUBLE_PRECISION /DBT_THREADSAFE /DBT_USE_OPENMP /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" /I"%NATIVE%\bullet3" /I"%NATIVE%\bullet3\BulletDynamics\Featherstone" /I"%NATIVE%\bullet3\LinearMath" /I"%NATIVE%\v-hacd\inc" /I"%NATIVE%\v-hacd\public" /I"%OUT%\jni" /Fo%OUT%\obj\ /Fd%OUT%\obj\ @"%OUT%\cpp.txt"
+if defined PROFILE_DEFINE echo Quickprof enabled
+cl /nologo /c /MP /EHsc /MT /O2 /Ob3 /openmp /DWIN32 /DNDEBUG /DBT_USE_DOUBLE_PRECISION /DBT_THREADSAFE /DBT_USE_OPENMP %PROFILE_DEFINE% /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" /I"%NATIVE%\bullet3" /I"%NATIVE%\bullet3\BulletDynamics\Featherstone" /I"%NATIVE%\bullet3\LinearMath" /I"%NATIVE%\v-hacd\inc" /I"%NATIVE%\v-hacd\public" /I"%OUT%\jni" /Fo%OUT%\obj\ /Fd%OUT%\obj\ @"%OUT%\cpp.txt"
 if errorlevel 1 (
   echo cl failed
   exit /b 1

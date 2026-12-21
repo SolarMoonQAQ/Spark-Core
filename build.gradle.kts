@@ -172,6 +172,35 @@ tasks.register<Test>("performanceTest") {
     outputs.upToDateWhen { false }
 }
 
+// Standalone Bullet experiment. Do not wire into test/check or boot NeoForge.
+// Its Quickprof native is experiment-only: kept under tools/native/quickprof/ (git-ignored, never packaged), never in main resources.
+val physicsMeasurement by sourceSets.creating {
+    val bulletClasses = sourceSets.main.get().output.classesDirs
+    compileClasspath += bulletClasses
+    runtimeClasspath += bulletClasses
+}
+dependencies {
+    add(physicsMeasurement.implementationConfigurationName, "org.junit.jupiter:junit-jupiter:5.10.2")
+    add(physicsMeasurement.runtimeOnlyConfigurationName, "org.junit.platform:junit-platform-launcher")
+}
+
+tasks.register<Test>("physicsMeasurementTest") {
+    group = "verification"
+    description = "Measure bare Bullet steps with vehicle-sized rigs; no performance assertions"
+    testClassesDirs = physicsMeasurement.output.classesDirs
+    classpath = physicsMeasurement.runtimeClasspath
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    useJUnitPlatform()
+    val defaultNative = layout.projectDirectory.file("tools/native/quickprof/windows/x86_64/bulletjme.dll")
+    val native = providers.gradleProperty("physicsMeasurementNative")
+        .map { file(it) }
+        .getOrElse(defaultNative.asFile)
+    inputs.file(native)
+    systemProperty("physicsMeasurementNative", native.absolutePath)
+    testLogging.showStandardStreams = true
+    outputs.upToDateWhen { false }
+}
+
 tasks.register<JavaExec>("fmodSmoke") {
     group = "verification"
     description = "从资源目录或成品 JAR 加载 FMOD 并播放测试音"

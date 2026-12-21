@@ -108,6 +108,13 @@ tools\native\build-libbulletjme-dpmt.bat <Libbulletjme 源码根> <输出目录>
 Gradle 正常定位的机器上，`./gradlew -Ptarget=Windows64 -Pflavor=DpMt -Pbt=Release
 bulletjmeWindows64ReleaseDpMtSharedLibrary` 与脚本等价。
 
+物理热点测量用的 Quickprof 构建在命令末尾加 `quickprof`（定义 `BT_ENABLE_PROFILE`）。它是
+临时实验构件，建议输出到 `tools/native/quickprof/`：该目录已加入 `.gitignore`，不在任何
+sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
+`windows/x86_64/bulletjme.dll`；也可以用 `-PphysicsMeasurementNative=<路径>` 指向 `build/`
+等其他位置。**不要**用它覆盖下文安装章节里的发布 DLL。发布 DLL 的版本、字节数与 SHA256
+以文首表格为准。
+
 `Libbulletjme` 工作树本身保持干净：构建前用
 `git apply <本目录>/libbulletjme-compound-contact-tolerance.patch` 打上补丁，构建完
 `git checkout -- <两个 .cpp>` 还原。
