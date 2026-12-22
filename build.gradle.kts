@@ -269,3 +269,27 @@ tasks.named<Jar>("jar") {
         )
     }
 }
+
+// 给下游模组（SBW 等）本地联调用：发布 reobfJar 的 Forge 可运行产物，而不是 build/devlibs 的开发 jar。
+// 坐标与 1.20.1 探针期的 SBW 依赖保持一致：cn.solarmoon:spark_core:<mod_version>。
+publishing {
+    publications {
+        create<MavenPublication>("maven") {
+            groupId = "cn.solarmoon"
+            artifactId = "spark_core"
+            version = project.property("mod_version").toString()
+            artifact(tasks.named("reobfJar"))
+            pom {
+                name.set(project.property("mod_name").toString())
+                description.set(project.property("mod_description").toString())
+                url.set(project.property("mod_url").toString())
+                licenses {
+                    license {
+                        name.set(project.property("mod_license").toString())
+                        url.set("https://opensource.org/licenses/${project.property("mod_license")}")
+                    }
+                }
+            }
+        }
+    }
+}
