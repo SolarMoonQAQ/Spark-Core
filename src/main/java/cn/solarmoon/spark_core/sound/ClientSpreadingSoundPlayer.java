@@ -1,6 +1,5 @@
 package cn.solarmoon.spark_core.sound;
 
-import cn.solarmoon.spark_core.client.sound.FModSoundPlayer;
 import cn.solarmoon.spark_core.mixin_interface.ISoundManagerMixin;
 import com.mojang.blaze3d.audio.SoundBuffer;
 import net.minecraft.client.Minecraft;
@@ -14,8 +13,8 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.api.distmarker.OnlyIn;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.api.distmarker.OnlyIn;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.HashMap;
@@ -108,7 +107,7 @@ public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     /** {@inheritDoc} */
     @Override
     public boolean isFmodBankLoaded(Level level, ResourceLocation bankId) {
-        return isCurrentClientLevel(level) && FModSoundPlayer.isBankLoaded(bankId);
+        return false;
     }
 
     /** {@inheritDoc} */
@@ -116,8 +115,7 @@ public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     public @Nullable UUID tryPlayFmodSound(Level level, ResourceLocation bankId, String eventPath,
                                           SoundSource category, Map<String, Float> initialParams,
                                           @Nullable ISoundSpreader soundSpreader) {
-        return isCurrentClientLevel(level)
-                ? FModSoundPlayer.tryPlay(bankId, eventPath, initialParams, category, soundSpreader) : null;
+        return null;
     }
 
     /** {@inheritDoc} */
@@ -125,26 +123,25 @@ public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     public @Nullable UUID tryPlayFmodSound(Level level, ResourceLocation bankId, String eventPath,
                                           SoundSource category, Map<String, Float> initialParams,
                                           Vec3 position, Vec3 velocity) {
-        return isCurrentClientLevel(level)
-                ? FModSoundPlayer.tryPlay(bankId, eventPath, initialParams, category, position, velocity) : null;
+        return null;
     }
 
     /** {@inheritDoc} */
     @Override
     public boolean setFmodParameter(Level level, @Nullable UUID uuid, String name, float value) {
-        return uuid != null && isCurrentClientLevel(level) && FModSoundPlayer.setParameter(uuid, name, value);
+        return false;
     }
 
     /** {@inheritDoc} */
     @Override
     public boolean fadeFmodSound(Level level, @Nullable UUID uuid) {
-        return uuid != null && isCurrentClientLevel(level) && FModSoundPlayer.fadeOut(uuid);
+        return false;
     }
 
     /** {@inheritDoc} */
     @Override
     public boolean stopFmodSound(Level level, @Nullable UUID uuid) {
-        return uuid != null && isCurrentClientLevel(level) && FModSoundPlayer.stop(uuid);
+        return false;
     }
 
     /** FMOD 属于当前客户端世界。物理客户端里的集成服务端也会走到此分派入口。 */

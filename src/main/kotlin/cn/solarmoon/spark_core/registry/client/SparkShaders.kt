@@ -4,8 +4,8 @@ import cn.solarmoon.spark_core.SparkCore
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import net.minecraft.client.renderer.ShaderInstance
 import net.minecraft.resources.ResourceLocation
-import net.neoforged.bus.api.IEventBus
-import net.neoforged.neoforge.client.event.RegisterShadersEvent
+import net.minecraftforge.client.event.RegisterShadersEvent
+import net.minecraftforge.eventbus.api.IEventBus
 
 object SparkShaders {
 
@@ -25,21 +25,21 @@ object SparkShaders {
         event.registerShader(
             ShaderInstance(
                 event.resourceProvider,
-                ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "distort"),
+                ResourceLocation(SparkCore.MOD_ID, "distort"),
                 DefaultVertexFormat.POSITION_TEX
             )
         ) { DISTORT_SHADER = it }
         event.registerShader(
             ShaderInstance(
                 event.resourceProvider,
-                ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "static_distort"),
+                ResourceLocation(SparkCore.MOD_ID, "static_distort"),
                 DefaultVertexFormat.NEW_ENTITY
             )
         ) { STATIC_DISTORT = it }
         event.registerShader(
             ShaderInstance(
                 event.resourceProvider,
-                ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "hclip"),
+                ResourceLocation(SparkCore.MOD_ID, "hclip"),
                 DefaultVertexFormat.NEW_ENTITY
             )
         ) { H_CLIP = it }

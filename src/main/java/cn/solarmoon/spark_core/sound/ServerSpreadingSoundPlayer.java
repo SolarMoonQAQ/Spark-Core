@@ -1,5 +1,6 @@
 package cn.solarmoon.spark_core.sound;
 
+import cn.solarmoon.spark_core.physics.network.PhysicsNetwork;
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundFadePayload;
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundPayload;
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundStopPayload;
@@ -10,7 +11,6 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.UUID;
 
@@ -32,11 +32,10 @@ public class ServerSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     public UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop) {
         if (level instanceof ServerLevel serverLevel) {
             UUID uuid = UUID.randomUUID();
-            PacketDistributor.sendToPlayersNear(
+            PhysicsNetwork.sendSpreadingSoundNear(
                     serverLevel,
-                    null,
                     position.x, position.y, position.z,
-                    3 * soundEvent.getRange(1.0f),
+                    3.0 * soundEvent.getRange(1.0f),
                     new SpreadingSoundPayload(uuid, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop)
             );
             return uuid;
@@ -63,14 +62,14 @@ public class ServerSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     @Override
     public void fadeSound(Level level, UUID soundSource) {
         if (level instanceof ServerLevel serverLevel) {
-            PacketDistributor.sendToPlayersInDimension(serverLevel, new SpreadingSoundFadePayload(soundSource));
+            PhysicsNetwork.sendSpreadingSoundFade(serverLevel, new SpreadingSoundFadePayload(soundSource));
         } else throw new IllegalStateException("method was called on a client-side level");
     }
 
     @Override
     public void stopSound(Level level, UUID soundSource) {
         if (level instanceof ServerLevel serverLevel) {
-            PacketDistributor.sendToPlayersInDimension(serverLevel, new SpreadingSoundStopPayload(soundSource));
+            PhysicsNetwork.sendSpreadingSoundStop(serverLevel, new SpreadingSoundStopPayload(soundSource));
         } else throw new IllegalStateException("method was called on a client-side level");
     }
 

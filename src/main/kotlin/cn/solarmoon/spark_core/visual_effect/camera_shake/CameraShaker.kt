@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.visual_effect.camera_shake
 
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.physics.network.PhysicsNetwork
 import cn.solarmoon.spark_core.visual_effect.VisualEffectRenderer
 import com.mojang.blaze3d.vertex.PoseStack
 import net.minecraft.client.Minecraft
@@ -8,9 +9,7 @@ import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.phys.Vec3
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent
-import net.neoforged.neoforge.client.event.ViewportEvent
-import net.neoforged.neoforge.network.PacketDistributor
+import net.minecraftforge.client.event.ViewportEvent
 import kotlin.math.cos
 
 class CameraShaker: VisualEffectRenderer() {
@@ -33,7 +32,7 @@ class CameraShaker: VisualEffectRenderer() {
 
     fun shakeToClient(entity: Entity, time: Int, strength: Float, frequency: Float = 3f) {
         if (entity is ServerPlayer) {
-            PacketDistributor.sendToPlayer(entity, CameraShakePayload(time, strength, frequency))
+            PhysicsNetwork.sendCameraShake(entity, CameraShakePayload(time, strength, frequency))
         }
     }
 

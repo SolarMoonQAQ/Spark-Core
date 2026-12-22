@@ -3,9 +3,9 @@ package cn.solarmoon.spark_core.visual_effect
 import cn.solarmoon.spark_core.event.PhysicsLevelTickEvent
 import cn.solarmoon.spark_core.visual_effect.VisualEffectRenderer.Companion.ALL_VISUAL_EFFECTS
 import net.minecraft.client.Minecraft
-import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.neoforge.client.event.ClientTickEvent
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent
+import net.minecraftforge.client.event.RenderLevelStageEvent
+import net.minecraftforge.event.TickEvent
+import net.minecraftforge.eventbus.api.SubscribeEvent
 
 object VisualEffectTicker {
 
@@ -21,20 +21,21 @@ object VisualEffectTicker {
      * 放在 `Post` 可让同一 tick 内的请求当帧进入发射与渲染。
      */
     @SubscribeEvent
-    private fun tick(event: ClientTickEvent.Post) {
+    fun tick(event: TickEvent.ClientTickEvent) {
+        if (event.phase != TickEvent.Phase.END) return
         ALL_VISUAL_EFFECTS.forEach { it.tick() }
     }
 
     @SubscribeEvent
-    private fun physTick(event: PhysicsLevelTickEvent.Pre) {
+    fun physTick(event: PhysicsLevelTickEvent.Pre) {
         ALL_VISUAL_EFFECTS.forEach { it.physTick(event.level) }
     }
 
     @SubscribeEvent
-    private fun onRenderStage(event: RenderLevelStageEvent) {
+    fun onRenderStage(event: RenderLevelStageEvent) {
         val stage = event.stage
         val bufferSource = Minecraft.getInstance().renderBuffers().bufferSource()
-        val partialTicks = Minecraft.getInstance().timer.getGameTimeDeltaPartialTick(true)
+        val partialTicks = event.partialTick
         for (renderer in ALL_VISUAL_EFFECTS) {
             if (renderer.getRenderStage() == stage) {
                 renderer.render(event, bufferSource, partialTicks)

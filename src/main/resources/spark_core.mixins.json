@@ -9,7 +9,11 @@
     "extension.PhysicsEntityMixin",
     "terrain.ServerLevelMixin"
   ],
-  "client": [],
+  "client": [
+    "extension.DebugRendererMixin",
+    "sound.SoundEngineMixin",
+    "sound.SoundManagerMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

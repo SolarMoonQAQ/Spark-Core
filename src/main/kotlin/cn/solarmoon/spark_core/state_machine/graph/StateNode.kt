@@ -2,7 +2,7 @@ package cn.solarmoon.spark_core.state_machine.graph
 
 import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
-import java.util.Optional
+import net.minecraft.util.ExtraCodecs
 
 data class StateNode(
     val name: String,
@@ -25,7 +25,7 @@ data class StateNode(
                 StateTransition.CODEC.listOf().optionalFieldOf("transitions", listOf()).forGetter(StateNode::transitions),
                 StateAction.CODEC.listOf().optionalFieldOf("on_entry", listOf()).forGetter(StateNode::onEntry),
                 StateAction.CODEC.listOf().optionalFieldOf("on_exit", listOf()).forGetter(StateNode::onExit),
-                Codec.unboundedMap(Codec.STRING, Codec.lazyInitialized { StateMachineGraph.CODEC }).optionalFieldOf("sub_graphs", mapOf()).forGetter(StateNode::subGraphs)
+                Codec.unboundedMap(Codec.STRING, ExtraCodecs.lazyInitializedCodec { StateMachineGraph.CODEC }).optionalFieldOf("sub_graphs", mapOf()).forGetter(StateNode::subGraphs)
             ).apply(it, ::StateNode)
         }
     }

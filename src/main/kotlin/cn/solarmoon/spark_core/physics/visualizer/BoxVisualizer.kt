@@ -33,13 +33,20 @@ class BoxVisualizer: ShapeVisualizer {
             val mesh = mesh.update(shape)
             val buffer = bufferSource.getBuffer(RenderType.lines())
             val edges = mesh.edgesOrder
+            val pose = poseStack.last()
+            val poseMatrix = pose.pose()
+            val normalMatrix = pose.normal()
             for (i in edges.indices step 2) {
                 val from = mesh.getWorldVertexPosition(edges[i], transform)
                 val to = mesh.getWorldVertexPosition(edges[i+1], transform)
                 val normal = to.sub(from, Vector3f()).normalize()
                 val color = if (body.isColliding) Color.RED.rgb else Color.WHITE.rgb
-                buffer.addVertex(poseStack.last().pose(), from.x, from.y, from.z).setColor(color).setNormal(poseStack.last(), normal.x, normal.y, normal.z)
-                buffer.addVertex(poseStack.last().pose(), to.x, to.y, to.z).setColor(color).setNormal(poseStack.last(), normal.x, normal.y, normal.z)
+                val a = (color ushr 24) and 0xFF
+                val r = (color ushr 16) and 0xFF
+                val g = (color ushr 8) and 0xFF
+                val b = color and 0xFF
+                buffer.vertex(poseMatrix, from.x, from.y, from.z).color(r, g, b, a).normal(normalMatrix, normal.x, normal.y, normal.z).endVertex()
+                buffer.vertex(poseMatrix, to.x, to.y, to.z).color(r, g, b, a).normal(normalMatrix, normal.x, normal.y, normal.z).endVertex()
             }
         }
     }

@@ -23,7 +23,7 @@ public class DebugRendererMixin {
 
     @Inject(method = "render", at = @At("TAIL"))
     private void render(PoseStack poseStack, MultiBufferSource.BufferSource bufferSource, double camX, double camY, double camZ, CallbackInfo ci) {
-        var partialTicks = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        var partialTicks = mc.getFrameTime();
         CustomDebugRenderer.getALL_DEBUG_RENDERERS().forEach(i -> i.render(mc, new Vec3(camX, camY, camZ), poseStack, bufferSource, partialTicks));
     }
 

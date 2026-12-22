@@ -6,11 +6,12 @@ import net.minecraft.client.renderer.LevelRenderer
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.world.entity.Entity
-import net.neoforged.api.distmarker.Dist
-import net.neoforged.api.distmarker.OnlyIn
-import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent
-import net.neoforged.neoforge.common.NeoForge
+import net.minecraftforge.api.distmarker.Dist
+import net.minecraftforge.api.distmarker.OnlyIn
+import net.minecraftforge.client.event.RenderLevelStageEvent
+import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.eventbus.api.SubscribeEvent
+import org.joml.Matrix3f
 import org.joml.Matrix4f
 import java.awt.Color
 import java.util.concurrent.ConcurrentHashMap
@@ -42,7 +43,7 @@ object FrozenStateVisualizer {
     fun enable() {
         if (!enabled) {
             enabled = true
-            NeoForge.EVENT_BUS.register(this)
+            MinecraftForge.EVENT_BUS.register(this)
         }
     }
 
@@ -52,7 +53,7 @@ object FrozenStateVisualizer {
     fun disable() {
         if (enabled) {
             enabled = false
-            NeoForge.EVENT_BUS.unregister(this)
+            MinecraftForge.EVENT_BUS.unregister(this)
             frozenEntities.clear()
         }
     }
@@ -148,7 +149,9 @@ object FrozenStateVisualizer {
         poseStack.scale(0.5f, 0.5f, 0.5f)
 
         // 渲染简单的冰晶图形
-        val matrix = poseStack.last().pose()
+        val pose = poseStack.last()
+        val matrix = pose.pose()
+        val normalMatrix = pose.normal()
         val buffer = bufferSource.getBuffer(RenderType.lines())
 
         // 冰蓝色
@@ -158,7 +161,7 @@ object FrozenStateVisualizer {
         val a = 0.8f
 
         // 渲染六角雪花
-        renderSnowflake(matrix, buffer, r, g, b, a)
+        renderSnowflake(matrix, normalMatrix, buffer, r, g, b, a)
 
         poseStack.popPose()
     }
@@ -166,18 +169,16 @@ object FrozenStateVisualizer {
     /**
      * 渲染六角雪花图案
      */
-    private fun renderSnowflake(matrix: Matrix4f, buffer: com.mojang.blaze3d.vertex.VertexConsumer, r: Float, g: Float, b: Float, a: Float) {
+    private fun renderSnowflake(
+        matrix: Matrix4f,
+        normalMatrix: Matrix3f,
+        buffer: com.mojang.blaze3d.vertex.VertexConsumer,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float
+    ) {
         val size = 0.5f
-
-        // 计算颜色的packed值
-        val packedColor = (((a * 255).toInt() and 0xFF) shl 24) or
-                         (((r * 255).toInt() and 0xFF) shl 16) or
-                         (((g * 255).toInt() and 0xFF) shl 8) or
-                         ((b * 255).toInt() and 0xFF)
-
-        // 设置默认的光照和覆盖值
-        val packedLight = 0xF000F0 // 最大亮度
-        val packedOverlay = 0 // 无覆盖
 
         // 渲染六条主轴
         for (i in 0 until 6) {
@@ -186,9 +187,9 @@ object FrozenStateVisualizer {
             val y = size * sin(angle.toDouble()).toFloat()
 
             // 主轴起点
-            buffer.addVertex(0f, 0f, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
+            buffer.vertex(matrix, 0f, 0f, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
             // 主轴终点
-            buffer.addVertex(x, y, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
+            buffer.vertex(matrix, x, y, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
 
             // 每个主轴上的分支
             val branchSize = size * 0.4f
@@ -205,12 +206,12 @@ object FrozenStateVisualizer {
             val branch2Y = midY + branchSize * sin(branchAngle2.toDouble()).toFloat()
 
             // 分支1
-            buffer.addVertex(midX, midY, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
-            buffer.addVertex(branch1X, branch1Y, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
+            buffer.vertex(matrix, midX, midY, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
+            buffer.vertex(matrix, branch1X, branch1Y, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
 
             // 分支2
-            buffer.addVertex(midX, midY, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
-            buffer.addVertex(branch2X, branch2Y, 0f, packedColor, 0f, 0f, packedOverlay, packedLight, 0f, 1f, 0f)
+            buffer.vertex(matrix, midX, midY, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
+            buffer.vertex(matrix, branch2X, branch2Y, 0f).color(r, g, b, a).normal(normalMatrix, 0f, 1f, 0f).endVertex()
         }
     }
 } 

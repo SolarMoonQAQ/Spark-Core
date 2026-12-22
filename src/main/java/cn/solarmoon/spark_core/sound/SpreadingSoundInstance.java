@@ -2,7 +2,6 @@ package cn.solarmoon.spark_core.sound;
 
 import cn.solarmoon.spark_core.SparkCore;
 import cn.solarmoon.spark_core.api.SpreadingSoundHelper;
-import cn.solarmoon.spark_core.pack.modules.SoundModule;
 import cn.solarmoon.spark_core.registry.common.SparkSounds;
 import com.mojang.blaze3d.audio.SoundBuffer;
 import net.minecraft.client.Minecraft;
@@ -12,13 +11,14 @@ import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.api.distmarker.OnlyIn;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.sound.PlaySoundSourceEvent;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraftforge.client.event.sound.PlaySoundSourceEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 import org.jetbrains.annotations.Nullable;
 
 import javax.sound.sampled.AudioFormat;
@@ -30,7 +30,7 @@ import java.util.*;
  * 声音传播范围的实现参考自https://github.com/MCModderAnchor/TACZ
  */
 @OnlyIn(Dist.CLIENT)
-@EventBusSubscriber(value = Dist.CLIENT)
+@Mod.EventBusSubscriber(modid = SparkCore.MOD_ID, value = Dist.CLIENT)
 public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
     private static final int MAX_SOUND_POINTS = 200; // 单实例最大声源点数量(10秒)
 
@@ -199,7 +199,7 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
         if (fadeProgress <= fadeInTicks && !isFadingOut) {
             // 淡入阶段
             this.fadeProgress++;
-            float t = Math.clamp((float) fadeProgress / fadeInTicks, 0.0f, 1.0f);
+            float t = Mth.clamp((float) fadeProgress / fadeInTicks, 0.0f, 1.0f);
             // 使用平方根曲线实现等功率淡入
 //            this.fadeFactor = (float) Math.sqrt(t);
 //            this.fadeFactor = t;
@@ -214,7 +214,7 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
             }
             // 淡出阶段
             this.fadeProgress--;
-            float t = Math.clamp(1.0f - (float) fadeProgress / (-fadeOutTicks), 0.0f, 1.0f);
+            float t = Mth.clamp(1.0f - (float) fadeProgress / (-fadeOutTicks), 0.0f, 1.0f);
             // 使用平方根曲线实现等功率淡出
 //            this.fadeFactor = (float) Math.sqrt(t);
 //            this.fadeFactor = t;
@@ -369,10 +369,10 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
 
         // ★ 车内/车外音效差异化：依次查找 _interior 后缀变体
         if (interior) {
-            ResourceLocation interiorLoc = ResourceLocation.fromNamespaceAndPath(
+            ResourceLocation interiorLoc = new ResourceLocation(
                     location.getNamespace(), location.getPath() + "_interior");
-            // 1. 先查 SoundModule 内的车内变体
-            soundData = SoundModule.getSound(interiorLoc);
+            // 1. 先查自定义 SoundData 内的车内变体
+            soundData = SoundData.getSound(interiorLoc);
             // 2. 回退到原版 SoundManager 的车内变体
             if (soundData == null) {
                 SoundBuffer interiorBuffer = SpreadingSoundHelper.INSTANCE.getSoundBuffer(interiorLoc);
@@ -380,9 +380,9 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
             }
         }
 
-        // 3. 回退到 SoundModule 内的通用版本
+        // 3. 回退到自定义 SoundData 内的通用版本
         if (soundData == null) {
-            soundData = SoundModule.getSound(location);
+            soundData = SoundData.getSound(location);
         }
 
         // 4. 最终回退：原版 SoundManager 的通用版本

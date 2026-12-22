@@ -46,5 +46,5 @@ object StateVariableKeys {
      * 利用内联函数具现化类型参数，直接获取准确的 [kotlin.reflect.KClass]。
      */
     private inline fun <reified T : Any> key(name: String, default: T): StateVariableKey<T> =
-        StateVariableKey(ResourceLocation.parse(name), T::class, default)
+        StateVariableKey(ResourceLocation(name), T::class, default)
 }

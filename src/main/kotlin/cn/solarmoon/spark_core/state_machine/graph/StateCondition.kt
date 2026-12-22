@@ -1,10 +1,14 @@
 package cn.solarmoon.spark_core.state_machine.graph
 
-import cn.solarmoon.spark_core.registry.common.SparkRegistries
+import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.state_machine.graph.StateCondition.Reverse
+import cn.solarmoon.spark_core.state_machine.graph.conditions.HasTagCondition
+import com.mojang.serialization.Codec
+import com.mojang.serialization.DataResult
 import com.mojang.serialization.MapCodec
 import com.mojang.serialization.codecs.RecordCodecBuilder
-import java.util.function.Function
+import net.minecraft.resources.ResourceLocation
+import java.util.concurrent.ConcurrentHashMap
 
 interface StateCondition {
 
@@ -22,11 +26,46 @@ interface StateCondition {
     infix fun and(other: StateCondition) = All(listOf(this, other))
 
     companion object {
-        val CODEC = SparkRegistries.STATE_CONDITION_CODEC.byNameCodec()
-            .dispatch(
-                StateCondition::codec,
-                Function.identity()
-            )
+        private val idToCodec = ConcurrentHashMap<ResourceLocation, MapCodec<out StateCondition>>()
+        private val codecToId = ConcurrentHashMap<MapCodec<out StateCondition>, ResourceLocation>()
+
+        @Volatile
+        private var builtinsRegistered = false
+
+        private fun ensureBuiltinsRegistered() {
+            if (builtinsRegistered) return
+            synchronized(this) {
+                if (builtinsRegistered) return
+                builtinsRegistered = true
+                register(ResourceLocation(SparkCore.MOD_ID, "true"), True.codec)
+                register(ResourceLocation(SparkCore.MOD_ID, "false"), False.codec)
+                register(ResourceLocation(SparkCore.MOD_ID, "reverse"), Reverse.CODEC)
+                register(ResourceLocation(SparkCore.MOD_ID, "any"), Any.CODEC)
+                register(ResourceLocation(SparkCore.MOD_ID, "all"), All.CODEC)
+                register(ResourceLocation(SparkCore.MOD_ID, "has_tag"), HasTagCondition.CODEC)
+            }
+        }
+
+        @JvmStatic
+        fun register(id: ResourceLocation, codec: MapCodec<out StateCondition>) {
+            idToCodec[id] = codec
+            codecToId[codec] = id
+        }
+
+        private val TYPE_CODEC: Codec<MapCodec<out StateCondition>> = ResourceLocation.CODEC.comapFlatMap(
+            { id ->
+                ensureBuiltinsRegistered()
+                idToCodec[id]?.let { DataResult.success(it) } ?: DataResult.error { "Unknown StateCondition codec: $id" }
+            },
+            { codec ->
+                ensureBuiltinsRegistered()
+                codecToId[codec] ?: error("Unregistered StateCondition codec: $codec")
+            }
+        )
+
+        val CODEC: Codec<StateCondition> = TYPE_CODEC.dispatch(
+            StateCondition::codec
+        ) { it.codec() }
     }
 
     object True : StateCondition {

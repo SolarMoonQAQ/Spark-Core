@@ -17,7 +17,7 @@ import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.texture.OverlayTexture
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.phys.Vec3
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent
+import net.minecraftforge.client.event.RenderLevelStageEvent
 import org.joml.Vector3f
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -61,19 +61,23 @@ class TrailRenderer: VisualEffectRenderer() {
             RenderSystem.enableDepthTest()
             RenderSystem.disableCull()
             RenderSystem.setShaderTexture(0, Minecraft.getInstance().mainRenderTarget.colorTextureId)
-            RenderSystem.setShaderTexture(1, ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "textures/test.png"))
+            RenderSystem.setShaderTexture(1, ResourceLocation(SparkCore.MOD_ID, "textures/test.png"))
             RenderSystem.setShader { SparkShaders.STATIC_DISTORT }
             RenderSystem.enableBlend()
             RenderSystem.defaultBlendFunc()
 
             val tesselator = Tesselator.getInstance()
-            val builder = tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY)
+            val builder = tesselator.builder
+            builder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.NEW_ENTITY)
 
             mesh.frame(partialTicks)
             renderMesh(mesh, camPos.toVector3f(), builder, partialTicks)
 
-            builder.build()?.apply {
-                BufferUploader.drawWithShader(this)
+            val rendered = builder.end()
+            if (!rendered.isEmpty) {
+                BufferUploader.drawWithShader(rendered)
+            } else {
+                rendered.release()
             }
             RenderSystem.disableBlend()
             RenderSystem.enableCull()
@@ -106,37 +110,41 @@ class TrailRenderer: VisualEffectRenderer() {
             val normal = Vector3f(0f, 1f, 0f)
 
             // 颜色
-            val color1 = element.p1.getColor(partialTicks).rgb
-            val color2 = element.p2.getColor(partialTicks).rgb
+            val color1 = element.p1.getColor(partialTicks)
+            val color2 = element.p2.getColor(partialTicks)
 
             // 构建四边形
-            buffer.addVertex(v0.x, v0.y, v0.z)
-                .setColor(color1)
-                .setUv(uv0.x, uv0.y)
-                .setOverlay(overlay)
-                .setLight(light)
-                .setNormal(normal.x, normal.y, normal.z)
+            buffer.vertex(v0.x.toDouble(), v0.y.toDouble(), v0.z.toDouble())
+                .color(color1.red, color1.green, color1.blue, color1.alpha)
+                .uv(uv0.x, uv0.y)
+                .overlayCoords(overlay)
+                .uv2(light)
+                .normal(normal.x, normal.y, normal.z)
+                .endVertex()
 
-            buffer.addVertex(v1.x, v1.y, v1.z)
-                .setColor(color1)
-                .setUv(uv1.x, uv1.y)
-                .setOverlay(overlay)
-                .setLight(light)
-                .setNormal(normal.x, normal.y, normal.z)
+            buffer.vertex(v1.x.toDouble(), v1.y.toDouble(), v1.z.toDouble())
+                .color(color1.red, color1.green, color1.blue, color1.alpha)
+                .uv(uv1.x, uv1.y)
+                .overlayCoords(overlay)
+                .uv2(light)
+                .normal(normal.x, normal.y, normal.z)
+                .endVertex()
 
-            buffer.addVertex(v3.x, v3.y, v3.z)
-                .setColor(color2)
-                .setUv(uv3.x, uv3.y)
-                .setOverlay(overlay)
-                .setLight(light)
-                .setNormal(normal.x, normal.y, normal.z)
+            buffer.vertex(v3.x.toDouble(), v3.y.toDouble(), v3.z.toDouble())
+                .color(color2.red, color2.green, color2.blue, color2.alpha)
+                .uv(uv3.x, uv3.y)
+                .overlayCoords(overlay)
+                .uv2(light)
+                .normal(normal.x, normal.y, normal.z)
+                .endVertex()
 
-            buffer.addVertex(v2.x, v2.y, v2.z)
-                .setColor(color2)
-                .setUv(uv2.x, uv2.y)
-                .setOverlay(overlay)
-                .setLight(light)
-                .setNormal(normal.x, normal.y, normal.z)
+            buffer.vertex(v2.x.toDouble(), v2.y.toDouble(), v2.z.toDouble())
+                .color(color2.red, color2.green, color2.blue, color2.alpha)
+                .uv(uv2.x, uv2.y)
+                .overlayCoords(overlay)
+                .uv2(light)
+                .normal(normal.x, normal.y, normal.z)
+                .endVertex()
         }
     }
 

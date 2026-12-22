@@ -62,7 +62,13 @@ class CylinderVisualizer : ShapeVisualizer {
             segments: Int = 16
         ) {
             val buffer = bufferSource.getBuffer(RenderType.lines())
-            val poseMatrix = poseStack.last().pose()
+            val pose = poseStack.last()
+            val poseMatrix = pose.pose()
+            val normalMatrix = pose.normal()
+            val a = (color ushr 24) and 0xFF
+            val r = (color ushr 16) and 0xFF
+            val g = (color ushr 8) and 0xFF
+            val b = color and 0xFF
             // 顶部圆环
             val topOffset = when (axis) {
                 0 -> Vector3f(height / 2f, 0f, 0f) // X轴
@@ -105,12 +111,14 @@ class CylinderVisualizer : ShapeVisualizer {
                 val to = transform.transformPosition(bottomPoint, Vector3f())
                 val normal = to.sub(from, Vector3f()).normalize()
 
-                buffer.addVertex(poseMatrix, from.x, from.y, from.z)
-                    .setColor(color)
-                    .setNormal(poseStack.last(), normal.x, normal.y, normal.z)
-                buffer.addVertex(poseMatrix, to.x, to.y, to.z)
-                    .setColor(color)
-                    .setNormal(poseStack.last(), normal.x, normal.y, normal.z)
+                buffer.vertex(poseMatrix, from.x, from.y, from.z)
+                    .color(r, g, b, a)
+                    .normal(normalMatrix, normal.x, normal.y, normal.z)
+                    .endVertex()
+                buffer.vertex(poseMatrix, to.x, to.y, to.z)
+                    .color(r, g, b, a)
+                    .normal(normalMatrix, normal.x, normal.y, normal.z)
+                    .endVertex()
             }
         }
     }

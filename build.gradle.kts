@@ -60,12 +60,20 @@ legacyForge {
 sourceSets.main {
     resources.srcDir("src/generated/resources")
 
-    // 1.20.1 Forge 迁移：已编译物理核心、工具/API、事件、行为树、MoLang 解析/运行时与物理 GameTest。
-    // 动画、粒子、内容包、状态机、声音、联动等仍保留在源码树中但暂不参与编译，
+    // 1.20.1 Forge 迁移：已编译物理核心、物理可视化、visual_effect、声速传播音频、通用状态图引擎、
+    // 骨骼/IK 求解器、工具/API、事件、行为树、MoLang 解析/运行时与物理 GameTest。
+    // 动画渲染、粒子、内容包、GAS 技能系统、JS 与联动等暂不参与编译，
     // 后续按模块逐个迁移并从这里移除排除项。详见 docs/plan/进行中/1.20.1-forge-port.md。
     kotlin {
         exclude(
-            "cn/solarmoon/spark_core/animation/**",
+            "cn/solarmoon/spark_core/animation/anim/**",
+            "cn/solarmoon/spark_core/animation/model/**",
+            "cn/solarmoon/spark_core/animation/presets/**",
+            "cn/solarmoon/spark_core/animation/renderer/**",
+            "cn/solarmoon/spark_core/animation/state/**",
+            "cn/solarmoon/spark_core/animation/sync/**",
+            "cn/solarmoon/spark_core/animation/vanilla/**",
+            "cn/solarmoon/spark_core/animation/*.kt",
             "cn/solarmoon/spark_core/client/**",
             "cn/solarmoon/spark_core/command/**",
             "cn/solarmoon/spark_core/compat/**",
@@ -87,16 +95,43 @@ sourceSets.main {
             "cn/solarmoon/spark_core/event/SparkContentPackAutoPackEvent.kt",
             "cn/solarmoon/spark_core/event/SparkPackageReaderRegisterEvent.kt",
             "cn/solarmoon/spark_core/event/StateMachineRegisterEvent.kt",
-            "cn/solarmoon/spark_core/gas/**",
+            "cn/solarmoon/spark_core/gas/sync/**",
+            "cn/solarmoon/spark_core/gas/tasks/**",
+            "cn/solarmoon/spark_core/gas/Ability*.kt",
+            "cn/solarmoon/spark_core/gas/ActivationContext.kt",
+            "cn/solarmoon/spark_core/gas/ASCApplier.kt",
+            "cn/solarmoon/spark_core/gas/GameplayTagBuilder.kt",
+            "cn/solarmoon/spark_core/gas/InstancingPolicy.kt",
             "cn/solarmoon/spark_core/js/**",
             "cn/solarmoon/spark_core/local_control/**",
             "cn/solarmoon/spark_core/pack/**",
             "cn/solarmoon/spark_core/particle/**",
-            "cn/solarmoon/spark_core/registry/**",
-            "cn/solarmoon/spark_core/sound/**",
-            "cn/solarmoon/spark_core/state_machine/**",
+            "cn/solarmoon/spark_core/registry/client/SparkClientEventRegister.kt",
+            "cn/solarmoon/spark_core/registry/client/SparkModelRegister.kt",
+            "cn/solarmoon/spark_core/registry/client/SparkParticleProviderRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkAttachments.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkCapabilities.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkCodeRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkCommandRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkCommonEventRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkDataComponents.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkPackModuleRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkParticles.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkPayloadRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkRegistries.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkStateMachineRegister.kt",
+            "cn/solarmoon/spark_core/registry/common/SparkSyncerTypes.kt",
+            "cn/solarmoon/spark_core/state_machine/StateMachineApplier.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/actions/MoLangAction.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/actions/ParticleAction.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/actions/PlayAnimAction.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/actions/SoundAction.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/actions/StopAnimAction.kt",
+            "cn/solarmoon/spark_core/state_machine/graph/conditions/MoLangCondition.kt",
+            "cn/solarmoon/spark_core/state_machine/presets/AnimPlayDataProvider.kt",
+            "cn/solarmoon/spark_core/state_machine/presets/EntityBaseUseAnimStateMachine.kt",
+            "cn/solarmoon/spark_core/state_machine/presets/PlayerBaseAnimStateMachine.kt",
             "cn/solarmoon/spark_core/sync/**",
-            "cn/solarmoon/spark_core/util/sound/**",
             "cn/solarmoon/spark_core/util/CodecRegistry.kt",
             "cn/solarmoon/spark_core/util/GuiGraphicsUtil.kt",
             "cn/solarmoon/spark_core/util/MoveDirection.kt",
@@ -105,25 +140,21 @@ sourceSets.main {
             "cn/solarmoon/spark_core/util/RenderTypeUtil.kt",
             "cn/solarmoon/spark_core/util/SerializeHelper.kt",
             "cn/solarmoon/spark_core/util/Side.kt",
-            "cn/solarmoon/spark_core/visual_effect/**",
-            "cn/solarmoon/spark_core/physics/visualizer/**"
+            "cn/solarmoon/spark_core/visual_effect/ik/**"
         )
     }
     java {
         exclude(
             "cn/solarmoon/spark_core/animation/**",
             "cn/solarmoon/spark_core/particle/**",
-            "cn/solarmoon/spark_core/sound/**",
             "cn/solarmoon/spark_core/util/RegisterUtil.java",
             "cn/solarmoon/spark_core/mixin/animation/**",
             "cn/solarmoon/spark_core/mixin/compat/**",
             "cn/solarmoon/spark_core/mixin/event/**",
             "cn/solarmoon/spark_core/mixin/resource/**",
-            "cn/solarmoon/spark_core/mixin/sound/**",
             "cn/solarmoon/spark_core/mixin/extension/BlockAttachedEntityMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/BlockEntityMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/DamageSourceMixin.java",
-            "cn/solarmoon/spark_core/mixin/extension/DebugRendererMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/EntityMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/LivingEntityMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/LocalPlayerMixin.java",
@@ -134,9 +165,6 @@ sourceSets.main {
             "cn/solarmoon/spark_core/EntityPatch.java",
             "cn/solarmoon/spark_core/BlockEntityPatch.java",
             "cn/solarmoon/spark_core/api/ParticleEffects.java",
-            "cn/solarmoon/spark_core/api/SpreadingSoundHelper.java",
-            "cn/solarmoon/spark_core/mixin_interface/ISoundEngineMixin.java",
-            "cn/solarmoon/spark_core/mixin_interface/ISoundManagerMixin.java",
             "cn/solarmoon/spark_core/mixin_interface/IClientLanguageMixin.java",
             "cn/solarmoon/spark_core/molang/AnimatableVariableBinding.java",
             "cn/solarmoon/spark_core/molang/MolangContextRegistry.java",
@@ -154,17 +182,18 @@ sourceSets {
     test {
         kotlin {
             exclude(
-                "cn/solarmoon/spark_core/animation/**",
+                "cn/solarmoon/spark_core/animation/anim/**",
+                "cn/solarmoon/spark_core/animation/model/**",
+                "cn/solarmoon/spark_core/animation/state/**",
                 "cn/solarmoon/spark_core/client/**",
                 "cn/solarmoon/spark_core/compat/**",
                 "cn/solarmoon/spark_core/pack/**",
-                "cn/solarmoon/spark_core/particle/**",
-                "cn/solarmoon/spark_core/state_machine/**"
+                "cn/solarmoon/spark_core/particle/**"
             )
         }
         java {
             exclude(
-                "cn/solarmoon/spark_core/animation/**",
+                "cn/solarmoon/spark_core/animation/model/**",
                 "cn/solarmoon/spark_core/particle/**",
                 "cn/solarmoon/spark_core/interop/**"
             )

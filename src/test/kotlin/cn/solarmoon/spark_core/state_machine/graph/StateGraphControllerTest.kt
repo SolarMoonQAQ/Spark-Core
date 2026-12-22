@@ -660,7 +660,7 @@ class StateGraphControllerTest {
 
     /** 构造测试用 float 变量键（test 命名空间） */
     private fun floatKey(name: String): StateVariableKey<Float> =
-        StateVariableKey(ResourceLocation.fromNamespaceAndPath("test", name), Float::class, 0f)
+        StateVariableKey(ResourceLocation("test", name), Float::class, 0f)
 
     @Test
     fun `progress 传入 dt 后 stateTime 与 controllerTime 按秒累积`() {

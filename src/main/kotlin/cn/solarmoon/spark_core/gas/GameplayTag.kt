@@ -1,7 +1,6 @@
 package cn.solarmoon.spark_core.gas
 
 import com.mojang.serialization.Codec
-import net.minecraft.network.codec.ByteBufCodecs
 
 data class GameplayTag(
     val path: String
@@ -17,8 +16,6 @@ data class GameplayTag(
     override fun toString() = path
 
     companion object {
-        val STEAM_CODEC = ByteBufCodecs.STRING_UTF8.map({ GameplayTag(it) }, { it.path })
-
-        val CODEC = Codec.STRING.xmap({ GameplayTag(it) }, { it.path })
+        val CODEC: Codec<GameplayTag> = Codec.STRING.xmap({ GameplayTag(it) }, { it.path })
     }
 }
