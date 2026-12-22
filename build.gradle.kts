@@ -1,3 +1,5 @@
+import org.gradle.api.publish.tasks.GenerateModuleMetadata
+
 plugins {
     java
     idea
@@ -270,26 +272,63 @@ tasks.named<Jar>("jar") {
     }
 }
 
-// 给下游模组（SBW 等）本地联调用：发布 reobfJar 的 Forge 可运行产物，而不是 build/devlibs 的开发 jar。
-// 坐标与 1.20.1 探针期的 SBW 依赖保持一致：cn.solarmoon:spark_core:<mod_version>。
+// 发布 reobfJar 的 Forge 可运行产物，而不是 build/devlibs 的开发 jar。
+// 坐标与 1.21.1 在自建 Nexus（https://maven.sighs.cc/）上的 spark-core-neoforge 对齐：
+//   io.github.solarmoonqaq:spark-core-forge:<mod_version>
 publishing {
     publications {
         create<MavenPublication>("maven") {
-            groupId = "cn.solarmoon"
-            artifactId = "spark_core"
+            groupId = "io.github.solarmoonqaq"
+            artifactId = "${project.property("artifact_id")}-${project.property("mod_loader")}"
             version = project.property("mod_version").toString()
             artifact(tasks.named("reobfJar"))
             pom {
                 name.set(project.property("mod_name").toString())
                 description.set(project.property("mod_description").toString())
                 url.set(project.property("mod_url").toString())
+                inceptionYear.set("2025")
                 licenses {
                     license {
-                        name.set(project.property("mod_license").toString())
-                        url.set("https://opensource.org/licenses/${project.property("mod_license")}")
+                        name.set("MIT License")
+                        url.set("https://opensource.org/licenses/MIT")
                     }
+                }
+                developers {
+                    developer {
+                        id.set("SolarMoonQAQ")
+                        name.set("曦月")
+                        email.set("3213382746@qq.com")
+                        url.set("https://github.com/SolarMoonQAQ")
+                    }
+                }
+                scm {
+                    connection.set("scm:git:${project.property("mod_url")}.git")
+                    developerConnection.set("scm:git:${project.property("mod_url")}.git")
+                    url.set(project.property("mod_url").toString())
                 }
             }
         }
     }
+    repositories {
+        maven {
+            // 版本号以 -SNAPSHOT 结尾时投递到快照仓，其余投递到发布仓
+            val isSnapshot = project.property("mod_version").toString().endsWith("-SNAPSHOT")
+            name = if (isSnapshot) "SighsMavenSnapshots" else "SighsMavenReleases"
+            url = uri(
+                if (isSnapshot) "https://maven.sighs.cc/repository/maven-snapshots/"
+                else "https://maven.sighs.cc/repository/maven-releases/"
+            )
+            // 凭据放在用户级环境变量里，不写进仓库：
+            //   SIGHS_MAVEN_USER / SIGHS_MAVEN_PASS
+            credentials {
+                username = providers.environmentVariable("SIGHS_MAVEN_USER").orNull
+                password = providers.environmentVariable("SIGHS_MAVEN_PASS").orNull
+            }
+        }
+    }
+}
+
+// 显式关闭 .module 生成，确保消费方只读取干净的 POM（不携带第三方仓库依赖清单）。
+tasks.withType<GenerateModuleMetadata>().configureEach {
+    enabled = false
 }
