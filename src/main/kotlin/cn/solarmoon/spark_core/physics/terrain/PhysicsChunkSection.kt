@@ -10,15 +10,10 @@ import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.util.BlockCollisionUtil
 import cn.solarmoon.spark_core.util.PPhase
 import com.jme3.bullet.collision.PhysicsCollisionObject
-import com.jme3.bullet.collision.shapes.CollisionShape
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
-import com.jme3.bullet.util.NativeLibrary
-import com.jme3.math.Quaternion
-import com.jme3.math.Transform
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
-import jme3utilities.math.MyMath
 import kotlinx.coroutines.*
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
@@ -95,6 +90,9 @@ class PhysicsChunkSection(
     @Volatile
     private var pendingActivation = false
 
+    /** 串行化主线程与构建线程对 `isActive` / `addPhysicsBody` / `removePhysicsBody` 的状态切换。 */
+    private val activationLock = Any()
+
     /**
      * 异步构建碰撞形状
      * 在专用线程池中执行，避免阻塞主线程
@@ -109,6 +107,9 @@ class PhysicsChunkSection(
             val result = buildCollisionShape()
             buildState = if (result) BuildState.BUILT else BuildState.IDLE
             result
+        } catch (e: CancellationException) {
+            buildState = BuildState.IDLE
+            throw e
         } catch (e: Exception) {
             buildState = BuildState.FAILED
             SparkCore.LOGGER.error("构建section ${sectionPos} 碰撞形状失败", e)
@@ -117,12 +118,12 @@ class PhysicsChunkSection(
     }
 
     /**
-     * 从缓存的区块中预加载所有方块状态并构建碰撞形状
-     * 使用洪水填充算法合并相同形状的方块
+     * 从快照执行三通道合并并构建 section 复合碰撞形状：
+     * - 完整方块（16×16 2D + 跨 Y 同矩形堆叠）
+     * - 半格对齐方块（半砖、楼梯等 32×32 半层 2D + 跨半层同矩形堆叠）
+     * - 其余复杂方块按真实 VoxelShape 子盒拍平写入
      */
     private fun buildCollisionShape(): Boolean {
-        val compoundShape = CompoundCollisionShape()
-        var hasCollision = false
         val snapshot = snapshotForBuild
         // 守卫用 hasSolid 而非 EMPTY：纯流体 section 有流体通道内容，不是 EMPTY，
         // 但它没有任何固体方块，不应进入（必然空手而归的）刚体构建流程。
@@ -131,44 +132,25 @@ class PhysicsChunkSection(
             return false
         }
 
-        // 按Y层处理
-        for (levelY in 0 until 16) {
-            // 准备当前层的方块状态数组
-            val layerBlocks = Array(16) { Array<BlockState?>(16) { null } }
+        val shapeManager = physicsLevel.blockShapeManager
+        val mergeResult = blockMerger.mergeSection(snapshot)
+        val estimatedChildren = (mergeResult.mergedBoxes.size + mergeResult.complexBlocks.size).coerceAtLeast(1)
+        val compoundShape = CompoundCollisionShape(estimatedChildren)
+        var hasCollision = false
 
-            for (x in 0 until 16) {
-                for (z in 0 until 16) {
-                    val blockSnapshot = snapshot.getBlockSnapshot(x, levelY, z)
-                    if (blockSnapshot != null) {
-                        layerBlocks[x][z] = blockSnapshot.state
-                    }
-                }
-            }
+        for (box in mergeResult.mergedBoxes) {
+            compoundShape.addChildShape(
+                box.toCollisionShape(shapeManager),
+                box.centerX,
+                box.centerY,
+                box.centerZ
+            )
+            hasCollision = true
+        }
 
-            // 合并当前层的方块
-            val mergedRects = blockMerger.mergeLayer(levelY, layerBlocks)
-
-            // 添加合并后的形状
-            for (rect in mergedRects) {
-                val collisionShape = rect.toCollisionShape()
-                val centerPos = rect.getCenter(levelY)
-                compoundShape.addChildShape(collisionShape, centerPos)
+        for (entry in mergeResult.complexBlocks) {
+            if (addComplexBlock(compoundShape, entry.x, entry.y, entry.z, entry.state, shapeManager)) {
                 hasCollision = true
-            }
-
-            // 处理无法合并的复杂形状
-            for (x in 0 until 16) {
-                for (z in 0 until 16) {
-                    val blockSnapshot = snapshot.getBlockSnapshot(x, levelY, z)
-                    if (blockSnapshot != null) {
-                        // 如果是复杂形状且没有被合并过
-                        if (!physicsLevel.blockShapeManager.isMergeableShape(blockSnapshot.state)) {
-                            val shape = blockSnapshot.state.getBulletCollisionShape(physicsLevel)
-                            addComplexShape(compoundShape, x, levelY, z, shape)
-                            hasCollision = true
-                        }
-                    }
-                }
             }
         }
 
@@ -177,47 +159,33 @@ class PhysicsChunkSection(
             return true
         }
 
+        collisionShape = null
         return false
     }
 
     /**
-     * 添加复杂形状（保持原有逻辑）
+     * 将复杂方块的全部子盒按相对方块中心的偏移直接添加到 section 复合形状。
      */
-    private fun addComplexShape(
+    private fun addComplexBlock(
         compoundShape: CompoundCollisionShape,
         x: Int, y: Int, z: Int,
-        shapeToAdd: CollisionShape
-    ) {
-        val relativePos = Vector3f(
-            x + 0.5f - 8f,
-            y + 0.5f - 8f,
-            z + 0.5f - 8f
-        )
-
-        // 处理复合形状：如果是复合形状，需要拆分为基本形状
-        if (shapeToAdd is CompoundCollisionShape) {
-            // 遍历复合形状的所有子形状
-            val children = shapeToAdd.listChildren()
-            for (childShape in children) {
-                val shape = childShape.shape
-                val childTransform = childShape.copyTransform(null)
-
-                // 合并变换：先应用子形状相对方块中心的变换，再平移到方块在 section
-                // 局部坐标系中的位置。MyMath.combine(child, parent, store) 中第一个参数
-                // 是「先应用」的 child，顺序写反会把子形状的偏移绕 section 原点旋转。
-                val combinedTransform = MyMath.combine(
-                    childTransform,
-                    Transform(relativePos, Quaternion.IDENTITY),
-                    null
-                )
-
-                // 添加子形状到最终的复合形状
-                compoundShape.addChildShape(shape, combinedTransform)
-            }
-        } else {
-            // 对于非复合形状，直接添加
-            compoundShape.addChildShape(shapeToAdd, Transform(relativePos, Quaternion.IDENTITY))
+        state: BlockState,
+        shapeManager: BlockShapeManager
+    ): Boolean {
+        val pieces = shapeManager.getBoxPieces(state)
+        if (pieces.isEmpty()) return false
+        val baseX = x + 0.5f - 8f
+        val baseY = y + 0.5f - 8f
+        val baseZ = z + 0.5f - 8f
+        for (piece in pieces) {
+            compoundShape.addChildShape(
+                piece.shape,
+                baseX + piece.offsetX,
+                baseY + piece.offsetY,
+                baseZ + piece.offsetZ
+            )
         }
+        return true
     }
 
     /**
@@ -252,11 +220,13 @@ class PhysicsChunkSection(
      * 开始异步构建过程(主线程调用)
      */
     fun startAsyncBuild(manager: PhysicsChunkManager) {
-        // 取消之前的构建任务
-        buildJob?.cancel()
+        // 取消之前的构建任务，并在新协程入口等待其彻底收尾，避免 buildState 残留 BUILDING
+        val previousJob = buildJob
+        previousJob?.cancel()
         // 缓存section内所有方块信息（懒构建路径下已由 prepareSnapshot 预填充，此处兜底）
         prepareSnapshot()
         buildJob = manager.terrainBuilderScope.launch {
+            previousJob?.join()
             val buildResult = buildCollisionShapeAsync(this).await()
 
             if (buildResult) {
@@ -264,13 +234,11 @@ class PhysicsChunkSection(
                 createPhysicsBody()
                 // 懒构建：若构建期间该 section 已被请求激活，构建完成后自动加入物理世界
                 if (pendingActivation) {
-                    pendingActivation = false
                     activate()
                 }
-            } else {
-                // 构建失败或为空形状：清除待激活标记，避免后续误激活
-                pendingActivation = false
             }
+            // 注意：构建结果为空时保留 pendingActivation（仅由 deactivate / cancelPendingActivation / destroy 清除），
+            // 确保该 section 仍在 PhysicsChunk.activeSectionYs 中时，后续放置固体方块仍能自动激活。
         }
     }
 
@@ -278,8 +246,9 @@ class PhysicsChunkSection(
      * 开始异步构建过程(主线程调用)
      */
     fun startAsyncUpdate(manager: PhysicsChunkManager) {
-        // 取消之前的构建任务
-        buildJob?.cancel()
+        // 取消之前的构建任务，并在新协程入口等待其彻底收尾，避免与旧构建在 buildState/physicsBody 上竞态
+        val previousJob = buildJob
+        previousJob?.cancel()
         buildJob = null
         // 缓存section内所有方块信息
         val snapshot = SectionSnapshot.snapshotFromChunk(physicsLevel.mcLevel, chunk, sectionPos)
@@ -287,47 +256,49 @@ class PhysicsChunkSection(
         // 流体索引在此同步发布（主线程 volatile 写），与后续刚体构建成功与否无关
         publishFluidIndex()
 
-        // 流体-only 快路径：无固体 ⇒ 不需要 4096 格 getCollisionShape + 全量 BlockMerger + 快照克隆。
+        // 流体-only / 纯空气快路径：无固体 ⇒ 不需要 4096 格 getCollisionShape + 全量 BlockMerger + 快照克隆。
         // 流水每 tick 都会走 onBlockStateChange → startAsyncUpdate，而固体部分一个格子都没变，
         // 走完整重建流程纯属浪费（见 docs/plan/进行中/地形方块变更热路径优化建议.md §2.3）。
         if (!snapshot.hasSolid) {
-            if (physicsBody != null) {
-                physicsLevel.submitImmediateTask { destroyPhysicsBody() }
-            }
-            collisionShape = null
+            destroyPhysicsBody(preserveActivationIntent = true)
             buildState = BuildState.IDLE
             return
         }
 
         buildJob = manager.terrainBuilderScope.launch {
+            previousJob?.join()
             val wasActive = isActive
             val hadBody = physicsBody != null
             val hasCollisionNow = buildCollisionShapeAsync(this).await()
             if (hasCollisionNow) {
                 if (hadBody) {
-                    // 重用现有刚体：纯Java部分在构建线程完成，仅shape替换交给物理线程
-                    replaceCollisionSnapshot(snapshotForBuild)
+                    // 重用现有刚体：快照克隆在构建线程完成，shape 与 snapshot 在同一物理步 PRE 内同步发布，
+                    // 避免物理线程先读到新 snapshot 而刚体仍持有旧 collisionShape。
+                    val nextSnapshot = snapshotForBuild?.copy()
                     val newShape = collisionShape!!
-                    physicsLevel.submitImmediateTask(PPhase.PRE) {
-                        physicsBody!!.collisionShape = newShape
+                    val targetBody = physicsBody
+                    if (targetBody != null) {
+                        physicsLevel.submitImmediateTask(PPhase.PRE) {
+                            targetBody.collisionShape = newShape
+                            snapshotForCollision = nextSnapshot
+                            lastSlipEpoch = Int.MIN_VALUE
+                        }
+                    }
+                    // 兜底：若上一轮懒构建刚建出刚体就被本轮打断、尚未消费 pendingActivation，则在此补齐激活
+                    if (!wasActive && pendingActivation) {
+                        activate()
                     }
                 } else {
                     // 构建新刚体：纯Java部分在构建线程完成（含内部replaceCollisionSnapshot），仅加入世界交给物理线程
                     createPhysicsBody()
-                    if (wasActive) {
-                        val body = physicsBody!!
-                        physicsLevel.submitImmediateTask {
-                            physicsLevel.world.addCollisionObject(body)
-                        }
+                    if (wasActive || pendingActivation) {
+                        // 懒构建或空/纯水激活节被放置固体方块触发更新时，继承激活意图并加入物理世界
+                        activate()
                     }
                 }
             } else {
-                // 形状为空需销毁刚体：含removeCollisionObject，仍需在物理线程执行
-                if (hadBody) {
-                    physicsLevel.submitImmediateTask {
-                        destroyPhysicsBody()
-                    }
-                }
+                // 形状为空需销毁刚体，但保留来自 PhysicsChunk.activeSectionYs 的激活意图
+                destroyPhysicsBody(preserveActivationIntent = true)
             }
         }
     }
@@ -385,27 +356,41 @@ class PhysicsChunkSection(
      * 构建完成后自动加入物理世界（见 [startAsyncBuild]）。
      */
     fun activate() {
-        if (isActive) return
-        val body = physicsBody
-        if (body != null) {
-            refreshSlipIfNeeded(physicsLevel.terrainManager.currentWeatherEpoch())
-            if (body.isInWorld) {
+        val bodyToActivate = synchronized(activationLock) {
+            if (isActive) return
+            val body = physicsBody
+            if (body != null) {
+                pendingActivation = false
                 isActive = true
-                return
+                body
+            } else {
+                null
             }
-            // 使用包含任务队列的方法将任务提交到物理线程，确保在物理线程中执行
-            body.owner = this
-            physicsLevel.mcLevel.addPhysicsBody(body)
-            isActive = true
+        }
+        if (bodyToActivate != null) {
+            refreshSlipIfNeeded(physicsLevel.terrainManager.currentWeatherEpoch())
+            // 不在调用线程凭 bodyToActivate.isInWorld 早退：可能有在途的 removePhysicsBody 尚未在物理线程执行。
+            // 统一提交到物理线程 FIFO 队列并恢复 owner，保证 add/remove 严格按提交顺序生效。
+            physicsLevel.submitImmediateTask {
+                bodyToActivate.owner = this
+                if (!bodyToActivate.isInWorld) {
+                    physicsLevel.world.addCollisionObject(bodyToActivate)
+                }
+            }
             return
         }
-        // 纯流体 section 永远 build 不出刚体（buildCollisionShape 在 !hasSolid 时早退）。
-        // 不必为它排队构建作业 —— 海洋里每个 chunk 会有约 8 个这样的 section。
-        if (snapshotForBuild?.hasSolid == false) return
-
-        // 尚未构建：标记待激活并触发懒构建（构建完成后自动激活）
+        // 尚未构建：先记下待激活意图，再决定是否排队懒构建。
+        // 纯空气/纯流体 section 暂不排队无意义的构建作业（海洋每 chunk 约 8 节），但保留 pendingActivation
+        // 与 PhysicsChunk.activeSectionYs 一致；后续一旦放置固体方块触发 startAsyncUpdate 即可自动激活。
         pendingActivation = true
-        if (buildState == BuildState.IDLE) {
+        // Dekker 兜底：若构建线程恰在读 physicsBody == null 与此处写 pendingActivation 之间
+        // 完成 createPhysicsBody() 并错过 pendingActivation，重读一次即可立刻激活。
+        if (physicsBody != null) {
+            activate()
+            return
+        }
+        if (snapshotForBuild?.hasSolid == false) return
+        if (buildJob?.isActive != true && (buildState == BuildState.IDLE || buildState == BuildState.FAILED)) {
             startAsyncBuild(physicsLevel.terrainManager)
         }
     }
@@ -422,19 +407,19 @@ class PhysicsChunkSection(
      * 从物理世界移除section刚体
      */
     fun deactivate() {
-        if (!isActive || physicsBody == null) {
-            // 尚未构建完成：同时清除待激活标记，避免构建完成后自动激活
+        val bodyToRemove = synchronized(activationLock) {
             pendingActivation = false
+            val body = physicsBody
+            if (!isActive || body == null) {
+                isActive = false
+                return
+            }
             isActive = false
-            return
+            body
         }
-        if (!physicsBody!!.isInWorld) {
-            isActive = false
-            return
-        }
-        // 使用包含任务队列的方法将任务提交到物理线程，确保在物理线程中执行
-        physicsLevel.mcLevel.removePhysicsBody(physicsBody!!)
-        isActive = false
+        // 不在调用线程凭 bodyToRemove.isInWorld 早退：若上一拍的 addPhysicsBody 仍在队列中，
+        // 跳过 remove 会导致 add 执行后在物理世界残留 isActive==false 的僵尸刚体。
+        physicsLevel.mcLevel.removePhysicsBody(bodyToRemove)
     }
 
     /**
@@ -497,10 +482,19 @@ class PhysicsChunkSection(
         lastSlipEpoch = Int.MIN_VALUE
     }
 
-    private fun destroyPhysicsBody() {
-        physicsBody?.let { if (it.isInWorld) physicsLevel.mcLevel.removePhysicsBody(it) }
-        collisionShape = null
-        isActive = false
+    private fun destroyPhysicsBody(preserveActivationIntent: Boolean = false) {
+        val bodyToRemove = synchronized(activationLock) {
+            val keep = preserveActivationIntent && (isActive || pendingActivation)
+            pendingActivation = keep
+            isActive = false
+            collisionShape = null
+            val body = physicsBody
+            physicsBody = null
+            body
+        }
+        if (bodyToRemove != null) {
+            physicsLevel.mcLevel.removePhysicsBody(bodyToRemove)
+        }
     }
 
     /**

@@ -6,25 +6,31 @@ import com.jme3.math.Vector3f
 import net.minecraft.world.level.block.state.BlockState
 
 /**
- * 使用洪水填充算法合并相同形状的方块
+ * 16×16×16 section 的三通道碰撞盒合并器：
+ *
+ * 1. **通道 1（完整方块，`mask == 0xFF`）**：每 Y 层在 `16×16` 网格上做单趟扫描线 2D 合并，
+ *    再将相邻层水平范围完全一致的矩形沿 Y 竖向堆叠（不打穿任何一层的水平大平板）。
+ * 2. **通道 2（半格对齐方块：半砖、全部形态楼梯等，`mask != 0 && mask != 0xFF`）**：
+ *    将 8-bit 半格掩码投影到当前层的下半层（`Y∈[0,0.5]`）与上半层（`Y∈[0.5,1.0]`）两张 `32×32` 位图，
+ *    各做 2D 合并，并跨相邻半层（`hy = 0..31`）对同水平矩形做竖向堆叠。
+ *    正放楼梯的底板与下半砖自动合板、上台阶与相邻楼梯及拐角楼梯自动合条，踏面内零内部拼缝。
+ * 3. **通道 3（非半格对齐的复杂方块，`mask == 0`）**：原样输出交由 [PhysicsChunkSection] 按真实子盒写入。
  */
-class BlockMerger(private val physicsLevel: PhysicsLevel) {
+class BlockMerger private constructor(
+    private val shapeManagerProvider: () -> BlockShapeManager
+) {
+    constructor(physicsLevel: PhysicsLevel) : this({ physicsLevel.blockShapeManager })
+    constructor(shapeManager: BlockShapeManager) : this({ shapeManager })
 
     companion object {
-        /** 不可合并/空位 */
         private const val TYPE_NONE = 0
-        /** 完整方块 */
         private const val TYPE_FULL = 1
-        /** 上半砖（碰撞盒位于 Y∈[0.5,1]，中心偏移 +0.25） */
         private const val TYPE_UPPER_HALF = 2
-        /** 下半砖（碰撞盒位于 Y∈[0,0.5]，中心偏移 -0.25） */
         private const val TYPE_LOWER_HALF = 3
 
-        /**
-         * 由形状类型直接推导 Y 中心偏移。
-         * 等价于原先每次对同一方块重复计算 VoxelShape 的 calculateCenterOffset：
-         * 完整方块 -> 0，上半砖(2) -> +0.25，下半砖(3) -> -0.25。
-         */
+        private const val FULL_GRID_SIZE = 16
+        private const val HALF_GRID_SIZE = 32
+
         private fun centerOffsetFor(shapeType: Int): Float = when (shapeType) {
             TYPE_UPPER_HALF -> 0.25f
             TYPE_LOWER_HALF -> -0.25f
@@ -33,360 +39,339 @@ class BlockMerger(private val physicsLevel: PhysicsLevel) {
     }
 
     /**
-     * 表示一个合并后的矩形区域
+     * 合并后的轴对齐长方体（半开区间 `[minH, maxH)`，单位为 **0.5 格**，范围 `0..32`）。
+     */
+    data class MergedBox(
+        val minHx: Int, val minHy: Int, val minHz: Int,
+        val maxHx: Int, val maxHy: Int, val maxHz: Int
+    ) {
+        val halfExtentX: Float get() = (maxHx - minHx) * 0.25f
+        val halfExtentY: Float get() = (maxHy - minHy) * 0.25f
+        val halfExtentZ: Float get() = (maxHz - minHz) * 0.25f
+
+        /** 相对 section 中心 `(8, 8, 8)` 的 X 偏移。 */
+        val centerX: Float get() = (minHx + maxHx) * 0.25f - 8f
+
+        /** 相对 section 中心 `(8, 8, 8)` 的 Y 偏移。 */
+        val centerY: Float get() = (minHy + maxHy) * 0.25f - 8f
+
+        /** 相对 section 中心 `(8, 8, 8)` 的 Z 偏移。 */
+        val centerZ: Float get() = (minHz + maxHz) * 0.25f - 8f
+
+        fun toCollisionShape(shapeManager: BlockShapeManager): BoxCollisionShape =
+            shapeManager.getOrCreateBoxShape(halfExtentX, halfExtentY, halfExtentZ)
+    }
+
+    /** 通道 3：非半格对齐的复杂方块条目（相对 section 的格坐标 `0..15`）。 */
+    data class ComplexBlockEntry(
+        val x: Int,
+        val y: Int,
+        val z: Int,
+        val state: BlockState
+    )
+
+    /** 整个 section 的三通道合并结果。 */
+    data class SectionMergeResult(
+        val mergedBoxes: List<MergedBox>,
+        val complexBlocks: List<ComplexBlockEntry>
+    )
+
+    /**
+     * 保留的逐层矩形表示，兼容旧的 [mergeLayer] 调用方。
      */
     data class MergedRect(
         val minX: Int, val minZ: Int,
         val maxX: Int, val maxZ: Int,
         val shapeType: Int,
-        val centerOffsetY: Float = 0f // 用于半砖等非完整方块的Y偏移
+        val centerOffsetY: Float = 0f
     ) {
         val width: Int get() = maxX - minX + 1
         val depth: Int get() = maxZ - minZ + 1
 
-        /**
-         * 转换为碰撞形状
-         */
         fun toCollisionShape(): BoxCollisionShape {
-            var height = when(shapeType){
-                1 -> 0.5f // 完整方块
-                2,3 -> 0.25f // 半砖
+            val height = when (shapeType) {
+                TYPE_FULL -> 0.5f
+                TYPE_UPPER_HALF, TYPE_LOWER_HALF -> 0.25f
                 else -> 0.5f
             }
-            val halfExtents = Vector3f(
-                width / 2.0f,
-                height,
-                depth / 2.0f
-            )
-            return BoxCollisionShape(halfExtents)
+            return BoxCollisionShape(width / 2.0f, height, depth / 2.0f)
         }
 
-        /**
-         * 获取形状中心位置（相对于section原点）
-         */
         fun getCenter(levelY: Int): Vector3f {
             return Vector3f(
                 minX + width / 2.0f - 8f,
-                levelY + 0.5f + centerOffsetY - 8f, // 应用Y偏移
+                levelY + 0.5f + centerOffsetY - 8f,
                 minZ + depth / 2.0f - 8f
             )
         }
     }
 
     /**
-     * 表示一个候选矩形区域
+     * 从 [SectionSnapshot] 执行整节三通道合并。
      */
-    private data class CandidateRect(
-        val x: Int, val z: Int,
-        val width: Int, val height: Int,
-        val shapeType: Int,
-        val area: Int = width * height
-    )
+    fun mergeSection(snapshot: SectionSnapshot): SectionMergeResult {
+        val blocks = snapshot.blockSnapshots
+        return mergeSection { x, y, z ->
+            blocks[x + (y shl 4) + (z shl 8)]?.state
+        }
+    }
 
     /**
-     * 三阶段合并
+     * 对 `16×16×16` 区块 section 执行三通道合并（完整方块 + 半格对齐方块 + 复杂方块分流）。
+     */
+    fun mergeSection(stateAt: (x: Int, y: Int, z: Int) -> BlockState?): SectionMergeResult {
+        val shapeManager = shapeManagerProvider()
+        val mergedBoxes = ArrayList<MergedBox>()
+        val complexBlocks = ArrayList<ComplexBlockEntry>()
+
+        // 复用三张平铺位图：mergeGrid2D 会原地清零，因此 16 层间零重复分配
+        val fullGrid = BooleanArray(FULL_GRID_SIZE * FULL_GRID_SIZE)
+        val lowerHalfGrid = BooleanArray(HALF_GRID_SIZE * HALF_GRID_SIZE)
+        val upperHalfGrid = BooleanArray(HALF_GRID_SIZE * HALF_GRID_SIZE)
+
+        val fullStacker = VerticalStacker(mergedBoxes)
+        val halfStacker = VerticalStacker(mergedBoxes)
+
+        for (y in 0 until 16) {
+            var hasFull = false
+            var hasLower = false
+            var hasUpper = false
+
+            for (z in 0 until 16) {
+                val fullRowBase = z shl 4
+                val hz0 = z shl 1
+                val halfRow0 = hz0 shl 5
+                val halfRow1 = (hz0 + 1) shl 5
+
+                for (x in 0 until 16) {
+                    val state = stateAt(x, y, z) ?: continue
+                    val mask = shapeManager.getHalfVoxelMask(state)
+                    when (mask) {
+                        BlockShapeManager.HALF_VOXEL_FULL -> {
+                            fullGrid[fullRowBase or x] = true
+                            hasFull = true
+                        }
+                        BlockShapeManager.HALF_VOXEL_NONE -> {
+                            complexBlocks.add(ComplexBlockEntry(x, y, z, state))
+                        }
+                        else -> {
+                            val hx0 = x shl 1
+                            val hx1 = hx0 + 1
+                            val low = mask and 0x0F
+                            if (low != 0) {
+                                if ((low and 0x1) != 0) lowerHalfGrid[halfRow0 or hx0] = true
+                                if ((low and 0x2) != 0) lowerHalfGrid[halfRow0 or hx1] = true
+                                if ((low and 0x4) != 0) lowerHalfGrid[halfRow1 or hx0] = true
+                                if ((low and 0x8) != 0) lowerHalfGrid[halfRow1 or hx1] = true
+                                hasLower = true
+                            }
+                            val high = (mask ushr 4) and 0x0F
+                            if (high != 0) {
+                                if ((high and 0x1) != 0) upperHalfGrid[halfRow0 or hx0] = true
+                                if ((high and 0x2) != 0) upperHalfGrid[halfRow0 or hx1] = true
+                                if ((high and 0x4) != 0) upperHalfGrid[halfRow1 or hx0] = true
+                                if ((high and 0x8) != 0) upperHalfGrid[halfRow1 or hx1] = true
+                                hasUpper = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 通道 1：完整方块 16×16 2D 合并 + 跨 Y 同矩形竖向堆叠
+            val hyBottom = y shl 1
+            val hyMid = hyBottom + 1
+            val hyTop = hyBottom + 2
+            if (hasFull) {
+                mergeGrid2D(fullGrid, FULL_GRID_SIZE) { x0, z0, x1, z1 ->
+                    fullStacker.accept(x0 shl 1, z0 shl 1, x1 shl 1, z1 shl 1, hyBottom, hyTop)
+                }
+            }
+            fullStacker.endLayer()
+
+            // 通道 2：半格对齐方块（半砖/楼梯）下半层 + 上半层 32×32 2D 合并 + 相邻半层同矩形竖向堆叠
+            if (hasLower) {
+                mergeGrid2D(lowerHalfGrid, HALF_GRID_SIZE) { hx0, hz0, hx1, hz1 ->
+                    halfStacker.accept(hx0, hz0, hx1, hz1, hyBottom, hyMid)
+                }
+            }
+            halfStacker.endLayer()
+
+            if (hasUpper) {
+                mergeGrid2D(upperHalfGrid, HALF_GRID_SIZE) { hx0, hz0, hx1, hz1 ->
+                    halfStacker.accept(hx0, hz0, hx1, hz1, hyMid, hyTop)
+                }
+            }
+            halfStacker.endLayer()
+        }
+
+        fullStacker.finish()
+        halfStacker.finish()
+
+        return SectionMergeResult(mergedBoxes, complexBlocks)
+    }
+
+    /**
+     * 兼容接口：按单 Y 层合并完整方块与上下半砖。
      */
     fun mergeLayer(
         levelY: Int,
         blockStates: Array<Array<BlockState?>>
     ): List<MergedRect> {
-        // 预计算 16×16 形状类型矩阵：每个方块仅计算一次 VoxelShape，
-        // 避免合并过程中对同一方块反复执行 isMergeableShape + getShapeType（性能热点）
-        val typeMatrix = Array(16) { x ->
-            IntArray(16) { z ->
-                blockStates[x][z]
-                    ?.let { physicsLevel.blockShapeManager.getMergeableShapeType(it) }
-                    ?: TYPE_NONE
-            }
-        }
+        val shapeManager = shapeManagerProvider()
+        val fullGrid = BooleanArray(FULL_GRID_SIZE * FULL_GRID_SIZE)
+        val upperGrid = BooleanArray(FULL_GRID_SIZE * FULL_GRID_SIZE)
+        val lowerGrid = BooleanArray(FULL_GRID_SIZE * FULL_GRID_SIZE)
+        var hasFull = false
+        var hasUpper = false
+        var hasLower = false
 
-        val mergedRects = mutableListOf<MergedRect>()
-
-        // 第一阶段：最大矩形优先合并
-        val phase1Rects = mergeXDirectionFirst(typeMatrix)
-
-        // 过滤掉1x1的矩形，只保留较大的矩形
-        val (largeRects, smallRects) = phase1Rects.partition { rect ->
-            rect.width > 1 || rect.depth > 1
-        }
-        mergedRects.addAll(largeRects)
-
-        val processed = Array(16) { BooleanArray(16) }
-        // 只标记较大矩形区域为已处理，1x1矩形区域保持未处理状态
-        for (rect in largeRects) {
-            for (z in rect.minZ..rect.maxZ) {
-                for (x in rect.minX..rect.maxX) {
-                    processed[x][z] = true
-                }
-            }
-        }
-
-        // 第二阶段：专门合并z方向连续方块（包括第一阶段留下的1x1矩形）
-        val phase2Rects = mergeZDirectionRemains(typeMatrix, processed)
-        mergedRects.addAll(phase2Rects)
-
-        // 第三阶段：处理剩余的单个方块
-        val phase3Rects = mergeSingleBlocks(typeMatrix, processed)
-        mergedRects.addAll(phase3Rects)
-
-        return mergedRects
-    }
-
-    /**
-     * 第一阶段：x方向优先，合并尽可能大的矩形
-     */
-    private fun mergeXDirectionFirst(
-        typeMatrix: Array<IntArray> // [16][16] 的形状类型矩阵
-    ): List<MergedRect> {
-        val mergedRects = mutableListOf<MergedRect>()
-        val processed = Array(16) { BooleanArray(16) }
-
-        while (true) {
-            // 寻找当前最大的可合并矩形（直方图法，单次 O(16×16×类型数)）
-            val bestRect = findLargestMergeableRect(processed, typeMatrix)
-            if (bestRect == null) break
-
-            // 标记整个矩形为已处理
-            markRectAsProcessed(processed, bestRect.x, bestRect.z, bestRect.width, bestRect.height)
-
-            mergedRects.add(
-                MergedRect(
-                    bestRect.x, bestRect.z,
-                    bestRect.x + bestRect.width - 1,
-                    bestRect.z + bestRect.height - 1,
-                    bestRect.shapeType,
-                    centerOffsetFor(bestRect.shapeType)
-                )
-            )
-        }
-        return mergedRects
-    }
-
-    /**
-     * 第二阶段：专门合并z方向连续的剩余方块
-     */
-    private fun mergeZDirectionRemains(
-        typeMatrix: Array<IntArray>,
-        processed: Array<BooleanArray>
-    ): List<MergedRect> {
-        val mergedRects = mutableListOf<MergedRect>()
-
-        // 按x列扫描
-        for (x in 0 until 16) {
-            var z = 0
-            while (z < 16) {
-                // 跳过已处理的方块
-                if (processed[x][z]) {
-                    z++
-                    continue
-                }
-
-                val startShapeType = typeMatrix[x][z]
-                if (startShapeType == TYPE_NONE) {
-                    z++
-                    continue
-                }
-
-                // 寻找z方向连续的长度
-                var endZ = z
-                for (checkZ in z + 1 until 16) {
-                    if (processed[x][checkZ]) break
-                    if (typeMatrix[x][checkZ] != startShapeType) break
-                    endZ = checkZ
-                }
-
-                val length = endZ - z + 1
-
-                // 只有当连续长度大于1时才合并（避免单个方块）
-                if (length > 1) {
-                    // 检查是否可以扩展到相邻的x列（形成更宽的条带）
-                    val maxWidth = findMaxZStripWidth(x, z, endZ, typeMatrix, processed, startShapeType)
-
-                    mergedRects.add(
-                        MergedRect(
-                            x, z,
-                            x + maxWidth - 1, endZ,
-                            startShapeType,
-                            centerOffsetFor(startShapeType)
-                        )
-                    )
-
-                    // 标记为已处理
-                    for (currentZ in z..endZ) {
-                        for (currentX in x until x + maxWidth) {
-                            if (currentX < 16) {
-                                processed[currentX][currentZ] = true
-                            }
-                        }
+        for (z in 0 until FULL_GRID_SIZE) {
+            val rowBase = z shl 4
+            for (x in 0 until FULL_GRID_SIZE) {
+                val state = blockStates[x][z] ?: continue
+                when (shapeManager.getMergeableShapeType(state)) {
+                    TYPE_FULL -> {
+                        fullGrid[rowBase or x] = true
+                        hasFull = true
                     }
-
-                    z = endZ + 1
-                } else {
-                    z++
+                    TYPE_UPPER_HALF -> {
+                        upperGrid[rowBase or x] = true
+                        hasUpper = true
+                    }
+                    TYPE_LOWER_HALF -> {
+                        lowerGrid[rowBase or x] = true
+                        hasLower = true
+                    }
+                    else -> Unit
                 }
             }
         }
 
-        return mergedRects
-    }
-
-    /**
-     * 第三阶段：处理剩余的单个方块
-     */
-    private fun mergeSingleBlocks(
-        typeMatrix: Array<IntArray>,
-        processed: Array<BooleanArray>
-    ): List<MergedRect> {
-        val singleRects = mutableListOf<MergedRect>()
-
-        // 扫描所有位置，寻找未处理的单个方块
-        for (x in 0 until 16) {
-            for (z in 0 until 16) {
-                // 跳过已处理的方块
-                if (processed[x][z]) continue
-
-                val shapeType = typeMatrix[x][z]
-                if (shapeType == TYPE_NONE) continue
-
-                // 创建1x1的矩形
-                singleRects.add(
-                    MergedRect(
-                        x, z,
-                        x, z, // 1x1矩形，所以maxX和maxZ与min相同
-                        shapeType,
-                        centerOffsetFor(shapeType)
-                    )
-                )
-
-                // 标记为已处理（虽然这一步不是必须的，但为了完整性）
-                processed[x][z] = true
+        val rects = ArrayList<MergedRect>()
+        if (hasFull) {
+            mergeGrid2D(fullGrid, FULL_GRID_SIZE) { x0, z0, x1, z1 ->
+                rects.add(MergedRect(x0, z0, x1 - 1, z1 - 1, TYPE_FULL, centerOffsetFor(TYPE_FULL)))
             }
         }
-
-        return singleRects
-    }
-
-    /**
-     * 查找z方向条带的最大可能宽度
-     */
-    private fun findMaxZStripWidth(
-        startX: Int, startZ: Int, endZ: Int,
-        typeMatrix: Array<IntArray>,
-        processed: Array<BooleanArray>,
-        targetShapeType: Int
-    ): Int {
-        var maxWidth = 1
-
-        // 向右扩展检查
-        for (extendX in startX + 1 until 16) {
-            // 检查从startZ到endZ的所有z坐标
-            var canExtend = true
-            for (checkZ in startZ..endZ) {
-                if (processed[extendX][checkZ] || typeMatrix[extendX][checkZ] != targetShapeType) {
-                    canExtend = false
-                    break
-                }
-            }
-
-            if (canExtend) {
-                maxWidth++
-            } else {
-                break
+        if (hasUpper) {
+            mergeGrid2D(upperGrid, FULL_GRID_SIZE) { x0, z0, x1, z1 ->
+                rects.add(MergedRect(x0, z0, x1 - 1, z1 - 1, TYPE_UPPER_HALF, centerOffsetFor(TYPE_UPPER_HALF)))
             }
         }
-
-        return maxWidth
-    }
-
-    /**
-     * 寻找当前最大的可合并矩形（直方图法）
-     *
-     * 对每种形状类型维护柱状图：heights[x] 表示列 x 从当前底行 z 向上
-     * 连续未被处理且类型相同的方块数。对每个底行 z 用单调栈在 O(16) 内
-     * 求出该柱状图的最大矩形，整体单次 O(16×16×类型数)。
-     */
-    private fun findLargestMergeableRect(
-        processed: Array<BooleanArray>,
-        typeMatrix: Array<IntArray>
-    ): CandidateRect? {
-        var bestRect: CandidateRect? = null
-        val heights = IntArray(16)
-
-        for (shapeType in TYPE_FULL..TYPE_LOWER_HALF) {
-            heights.fill(0)
-            for (z in 0 until 16) {
-                // 更新柱状图高度（已处理或类型不匹配则清零）
-                for (x in 0 until 16) {
-                    heights[x] =
-                        if (!processed[x][z] && typeMatrix[x][z] == shapeType) heights[x] + 1 else 0
-                }
-                // 以 z 为底行求该柱状图的最大矩形
-                val rect = largestRectInHistogram(heights, z, shapeType)
-                if (rect != null && (bestRect == null || rect.area > bestRect.area)) {
-                    bestRect = rect
-                }
+        if (hasLower) {
+            mergeGrid2D(lowerGrid, FULL_GRID_SIZE) { x0, z0, x1, z1 ->
+                rects.add(MergedRect(x0, z0, x1 - 1, z1 - 1, TYPE_LOWER_HALF, centerOffsetFor(TYPE_LOWER_HALF)))
             }
         }
-        return bestRect
+        return rects
     }
 
     /**
-     * 单调栈求柱状图的最大矩形（O(16)）
-     *
-     * @param bottomZ 底行索引，矩形在 z 方向的顶行为 bottomZ - rectHeight + 1
+     * 在 `size × size` 布尔位图（按 `z * size + x` 索引）上做单趟扫描线贪心矩形合并。
+     * 严格 O(size²)，对相同位图确定性产出相同矩形拆分，并原地清零已合并区域供下层复用。
      */
-    private fun largestRectInHistogram(
-        heights: IntArray,
-        bottomZ: Int,
-        shapeType: Int
-    ): CandidateRect? {
-        var maxArea = 0
-        var bestX = 0
-        var bestWidth = 0
-        var bestHeight = 0
-        val stack = IntArray(17)
-        var top = -1
-
-        for (x in 0..16) {
-            // x == 16 时用 0 作为哨兵，强制弹出栈中剩余柱
-            val h = if (x < 16) heights[x] else 0
-            while (top >= 0 && h < heights[stack[top]]) {
-                val col = stack[top]
-                top--
-                val rectHeight = heights[col]
-                val left = if (top >= 0) stack[top] + 1 else 0
-                val width = x - left
-                val area = rectHeight * width
-                if (area > maxArea) {
-                    maxArea = area
-                    bestX = left
-                    bestWidth = width
-                    bestHeight = rectHeight
-                }
-            }
-            top++
-            stack[top] = x
-        }
-
-        if (maxArea == 0) return null
-        return CandidateRect(
-            bestX, bottomZ - bestHeight + 1,
-            bestWidth, bestHeight, shapeType, maxArea
-        )
-    }
-
-    /**
-     * 标记矩形区域为已处理
-     */
-    private fun markRectAsProcessed(
-        processed: Array<BooleanArray>,
-        startX: Int, startZ: Int, width: Int, height: Int
+    private inline fun mergeGrid2D(
+        grid: BooleanArray,
+        size: Int,
+        onRect: (minX: Int, minZ: Int, maxX: Int, maxZ: Int) -> Unit
     ) {
-        for (z in startZ until startZ + height) {
-            for (x in startX until startX + width) {
-                if (x < 16 && z < 16) {
-                    processed[x][z] = true
+        for (z in 0 until size) {
+            val rowBase = z * size
+            var x = 0
+            while (x < size) {
+                if (!grid[rowBase + x]) {
+                    x++
+                    continue
                 }
+                var endX = x + 1
+                while (endX < size && grid[rowBase + endX]) {
+                    endX++
+                }
+                var endZ = z + 1
+                outer@ while (endZ < size) {
+                    val nextRowBase = endZ * size
+                    for (cx in x until endX) {
+                        if (!grid[nextRowBase + cx]) break@outer
+                    }
+                    endZ++
+                }
+                for (cz in z until endZ) {
+                    val clearBase = cz * size
+                    for (cx in x until endX) {
+                        grid[clearBase + cx] = false
+                    }
+                }
+                onRect(x, z, endX, endZ)
+                x = endX
+            }
+        }
+    }
+
+    /**
+     * 将相邻层中水平范围 `(minHx, minHz, maxHx, maxHz)` 完全相同的矩形沿 Y 竖向堆叠。
+     * 只合并精确对齐的上下层矩形，绝不打穿任意一层的水平大平板。
+     */
+    private class VerticalStacker(private val output: MutableList<MergedBox>) {
+        private var active = HashMap<Long, MutableBox>()
+        private var nextActive = HashMap<Long, MutableBox>()
+
+        private class MutableBox(
+            val minHx: Int, val minHy: Int, val minHz: Int,
+            val maxHx: Int, var maxHy: Int, val maxHz: Int
+        )
+
+        fun accept(minHx: Int, minHz: Int, maxHx: Int, maxHz: Int, minHy: Int, maxHy: Int) {
+            val key = packRectKey(minHx, minHz, maxHx, maxHz)
+            val existing = active.remove(key)
+            if (existing != null && existing.maxHy == minHy) {
+                existing.maxHy = maxHy
+                nextActive[key] = existing
+            } else {
+                if (existing != null) {
+                    emit(existing)
+                }
+                nextActive[key] = MutableBox(minHx, minHy, minHz, maxHx, maxHy, maxHz)
+            }
+        }
+
+        fun endLayer() {
+            if (active.isNotEmpty()) {
+                for (box in active.values) {
+                    emit(box)
+                }
+                active.clear()
+            }
+            val tmp = active
+            active = nextActive
+            nextActive = tmp
+        }
+
+        fun finish() {
+            if (active.isNotEmpty()) {
+                for (box in active.values) {
+                    emit(box)
+                }
+                active.clear()
+            }
+            if (nextActive.isNotEmpty()) {
+                for (box in nextActive.values) {
+                    emit(box)
+                }
+                nextActive.clear()
+            }
+        }
+
+        private fun emit(box: MutableBox) {
+            output.add(MergedBox(box.minHx, box.minHy, box.minHz, box.maxHx, box.maxHy, box.maxHz))
+        }
+
+        companion object {
+            private fun packRectKey(minHx: Int, minHz: Int, maxHx: Int, maxHz: Int): Long {
+                return (minHx.toLong() and 0x3FL) or
+                    ((minHz.toLong() and 0x3FL) shl 6) or
+                    ((maxHx.toLong() and 0x3FL) shl 12) or
+                    ((maxHz.toLong() and 0x3FL) shl 18)
             }
         }
     }

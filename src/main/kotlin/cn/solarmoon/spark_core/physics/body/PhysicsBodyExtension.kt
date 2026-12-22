@@ -28,7 +28,8 @@ var PhysicsCollisionObject.owner: PhysicsHost?
 fun Level.addPhysicsBody(body: PhysicsCollisionObject) {
     physicsLevel.apply {
         submitImmediateTask {
-            world.addCollisionObject(body)
+            if (!body.isInWorld)
+                world.addCollisionObject(body)
         }
     }
 }
