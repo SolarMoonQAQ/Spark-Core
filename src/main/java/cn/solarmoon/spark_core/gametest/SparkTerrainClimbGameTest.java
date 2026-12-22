@@ -232,21 +232,22 @@ public final class SparkTerrainClimbGameTest {
 
             // 软质 2×2 内部：取索引 (gx,gz)=(1,1) 雪层格的插值主格点 (x0=z0=1)，四角都在软质场中。
             // 硬质地板顶高 pos.y 低于雪层顶高 pos.y+0.375；软质结果保持 0.375 增量，说明未被更低硬质拉低。
-            float softX = pos.getX() - 0.5f;
-            float softZ = pos.getZ() - 0.5f;
+            // 使用 double 重载避免在远坐标（|x| > 8.3e6）处丢失 0.5 格精度。
+            double softX = pos.getX() - 0.5;
+            double softZ = pos.getZ() - 0.5;
             checkNear(pos.getY() + 0.375, field.getHeight(softX, softZ), EPS,
                     "软质 2×2 内部应返回碰撞形状顶高 pos.y+0.375，不被较低硬质地板拉低");
             // 硬质区域：索引 (gx,gz)=(3,3) 的格中心，主格点 (x0=z0=3)，四角都是硬质石砖地板顶高 pos.y。
-            float hardX = pos.getX() + 1.5f;
-            float hardZ = pos.getZ() + 1.5f;
+            double hardX = pos.getX() + 1.5;
+            double hardZ = pos.getZ() + 1.5;
             checkNear(pos.getY(), field.getHeight(hardX, hardZ), EPS,
                     "硬质区域应返回自建石砖地板整格顶高 pos.y");
             // 硬软交界：索引 (gx,gz)=(2,1) 的格中心 x0=2 路由到 SOFT，但四角中 (3,1) 属硬质、在软质场中为 -Infinity，
             // 因此即使查询点位于雪层列中心也整点无效返回 -Infinity。
-            checkEquals(Float.NEGATIVE_INFINITY, field.getHeight(pos.getX() + 0.5f, pos.getZ() - 0.5f),
+            checkEquals(Float.NEGATIVE_INFINITY, field.getHeight(pos.getX() + 0.5, pos.getZ() - 0.5),
                     "硬软交界的插值格应返回 -Infinity（四角中任一角不在所选材质场）");
             // 同一点再向左半格（x0=1、四角均在软质场）又恢复为有效软质高度：证实上一查询确实因交界角点失效。
-            checkNear(pos.getY() + 0.375, field.getHeight(pos.getX() - 0.25f, pos.getZ() - 0.5f), EPS,
+            checkNear(pos.getY() + 0.375, field.getHeight(pos.getX() - 0.25, pos.getZ() - 0.5), EPS,
                     "离开交界插值格回到纯软质四角后应恢复有效高度");
             result.complete(null);
         });
@@ -411,8 +412,10 @@ public final class SparkTerrainClimbGameTest {
             // 每个游戏 tick 续约一次地形预约（租约取更晚过期并保持激活来源），直到物理线程断言完成；
             // GameTestServer 的物理 tick 计数推进很快，单次 hold 可能在异步构建/断言完成前过期。
             // 覆盖场地周围可能跨区块的 3×3 个 chunk；只预约地面附近这一节（pos.y-1 .. pos.y）。
-            ChunkPos.rangeClosed(new ChunkPos(scheduleCenter.offset(-1, 0, -1)),
-                            new ChunkPos(scheduleCenter.offset(1, 0, 1)))
+            ChunkPos centerChunk = new ChunkPos(scheduleCenter);
+            ChunkPos.rangeClosed(
+                            new ChunkPos(centerChunk.x - 1, centerChunk.z - 1),
+                            new ChunkPos(centerChunk.x + 1, centerChunk.z + 1))
                     .forEach(chunk -> SparkLevel.scheduleChunkLoad(level, chunk,
                             scheduleCenter.getY() - 1, scheduleCenter.getY(), 0, TERRAIN_HOLD_TICKS));
             if (!started[0]) {

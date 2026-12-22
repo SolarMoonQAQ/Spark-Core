@@ -322,6 +322,12 @@ public class LocalHeightField {
      * @param highestHeight 该列地表顶面的世界高度，单位为米；无地表时应传负无穷
      * @throws ArrayIndexOutOfBoundsException 当 {@code gx} 或 {@code gz} 越出网格范围时
      */
+    /** 包内/测试可见的原点设置入口，用于在不经 {@link #rebuild} 时直接设定网格左下角世界坐标。 */
+    void setOrigin(int originX, int originZ) {
+        this.originX = originX;
+        this.originZ = originZ;
+    }
+
     void setColumn(int gx, int gz, SurfaceType highestType, float highestHeight) {
         surfaceType[gx][gz] = highestType;
         if (highestType == SurfaceType.HARD) {
@@ -487,9 +493,20 @@ public class LocalHeightField {
      * @throws ArrayIndexOutOfBoundsException 当高度场半径小于 1（特别是半径 0）时
      */
     public float getHeight(float worldX, float worldZ) {
+        return getHeight((double) worldX, (double) worldZ);
+    }
+
+    /**
+     * 双精度世界坐标版本的 {@link #getHeight(float, float)}。
+     *
+     * <p>世界坐标超出 {@code ±8.3e6} 时单精度 {@code float} 已无法表达 0.5 格精度；
+     * 本重载先在双精度下减去 {@code originX + 0.5} / {@code originZ + 0.5} 再计算网格索引与权重，
+     * 保证远坐标与 GameTest 随机原点下双线性插值不漂移。</p>
+     */
+    public float getHeight(double worldX, double worldZ) {
         // 将世界坐标映射到网格坐标（网格原点为左下角方块中心）
-        float u = worldX - (originX + 0.5f);
-        float v = worldZ - (originZ + 0.5f);
+        double u = worldX - (originX + 0.5);
+        double v = worldZ - (originZ + 0.5);
 
         int x0 = (int) Math.floor(u);
         int z0 = (int) Math.floor(v);
@@ -500,8 +517,8 @@ public class LocalHeightField {
         if (x0 >= size - 1) x0 = size - 2;
         if (z0 >= size - 1) z0 = size - 2;
 
-        float fx = u - x0;   // 插值权重（范围 [0,1]）
-        float fz = v - z0;
+        float fx = (float) (u - x0);   // 插值权重（范围 [0,1]）
+        float fz = (float) (v - z0);
 
         // 根据主格点表面类型选择对应高度场
         SurfaceType type = surfaceType[x0][z0];
@@ -558,8 +575,13 @@ public class LocalHeightField {
      * @throws ArrayIndexOutOfBoundsException 当高度场半径小于 1（特别是半径 0）时
      */
     public Vector3f getNormal(float x, float z) {
+        return getNormal((double) x, (double) z);
+    }
 
-        float eps = 0.5f;
+    /** 双精度世界坐标版本的 {@link #getNormal(float, float)}，避免大坐标下 {@code x ± 0.5} 舍入丢失。 */
+    public Vector3f getNormal(double x, double z) {
+
+        double eps = 0.5;
 
         float hL = getHeight(x - eps, z);
         float hR = getHeight(x + eps, z);
@@ -573,8 +595,8 @@ public class LocalHeightField {
             return new Vector3f(0, 1, 0);
         }
 
-        float dx = (hR - hL) / (2 * eps);
-        float dz = (hU - hD) / (2 * eps);
+        float dx = (hR - hL) / (float) (2.0 * eps);
+        float dz = (hU - hD) / (float) (2.0 * eps);
 
         Vector3f n = new Vector3f(-dx, 1f, -dz);
         return n.normalize();

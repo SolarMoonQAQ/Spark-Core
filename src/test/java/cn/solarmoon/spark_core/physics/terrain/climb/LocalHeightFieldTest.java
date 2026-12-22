@@ -189,4 +189,27 @@ class LocalHeightFieldTest {
         assertTrue(iterated.contact().x > 3.5f);
         assertEquals(field.getHeight(iterated.contact().x, iterated.contact().z), iterated.contact().y, 1.0e-6f);
     }
+
+    @Test
+    void doubleOverloadsPreserveSubBlockPrecisionAtLargeWorldCoordinates() {
+        int originX = -12_148_212;
+        int originZ = 13_131_766;
+        var field = new LocalHeightField(3);
+        field.setOrigin(originX, originZ);
+        // 用未平滑平面验证双精度插值与法线在 |x| > 8.3e6 时仍精确到亚格级。
+        for (int gx = 0; gx < 7; gx++) {
+            for (int gz = 0; gz < 7; gz++) {
+                field.setColumn(gx, gz, HARD, 0.5f * gx - 0.25f * gz + 2f);
+            }
+        }
+        double qx = originX + 3.25 + 0.5;
+        double qz = originZ + 2.75 + 0.5;
+        assertEquals(0.5f * 3.25f - 0.25f * 2.75f + 2f, field.getHeight(qx, qz), 1.0e-5f);
+
+        Vector3f expectedNormal = new Vector3f(-0.5f, 1f, 0.25f).normalize();
+        Vector3f actualNormal = field.getNormal(qx, qz);
+        assertEquals(expectedNormal.x, actualNormal.x, 1.0e-5f);
+        assertEquals(expectedNormal.y, actualNormal.y, 1.0e-5f);
+        assertEquals(expectedNormal.z, actualNormal.z, 1.0e-5f);
+    }
 }
