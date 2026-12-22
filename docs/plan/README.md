@@ -43,6 +43,7 @@
 | [地形方块变更热路径优化建议.md](进行中/地形方块变更热路径优化建议.md) | 只有 S0 的等价优化落地（`ChunkHeightIndex.sectionHasSolidBlock` 直接读 section，消除逐 voxel `BlockPos` 分配）；S1 空态缓存、S2 `onBlocksUpdated` 批量入口、S3 字符串键替换均未实施，`PhysicsChunkManager.onBlockUpdated` 仍逐方块建 key 并跑 `contactTest` |
 | [kstatemachine_performance_analysis.md](进行中/kstatemachine_performance_analysis.md) | 已落地 §3.1 单遍扫描与 §4.1/§5.2 整树遍历剪枝（`BaseStateImpl.needsAfterTransitionComplete`，commit `a4647f52`）；§3.2–3.4 实测收益为 0 已回退，§5.1/§6 的 `AnimInstance.state` 缓存未做（仍是 `activeStates()` 计算属性） |
 | [particle_soa_plan.md](进行中/particle_soa_plan.md) | SoA 主体、双重缓冲、组件体系与内容包注册已落地；Phase 5 未完成（Sodium/Embeddium 的 `ParticleVertexWriter` 是空类，`EMITTER_TRANSFORM_XY/XZ/YZ` 未实现），Phase 7 的 `FirstPersonParticleSystem` 只有骨架且无调用点 |
+| [sbw_physics_migration_plan.md](进行中/sbw_physics_migration_plan.md) | Phase 0–3 公共层已落地（2026-12-22）：`physics.geometry`（5 类+`OrderedBeltSolver` 包私有，65 测试）、`physics.belt`（`BeltLinkLayout/BeltLinkPhase/BeltSagDynamics`，40 测试）、`physics.terrain.climb`（四类照搬 MM，含平滑/插值/接触，现状边界已用 Javadoc+测试锁定，56 测试）；新增 161 条 JUnit 全绿（全量 208 条中唯一失败为既有 native 版本自报）、GameTest 15/15。`geometry.Vec2` 经复核**保留为独立双精度值类型**，不替换为 MC `Vec2`：普通 JUnit 能加载 MC 轻量类，单测加载不是保留理由；真正理由是履带几何依赖 double 容差、完整 2D 运算与不可变 record 值语义（MC 1.20.1 `Vec2` 为 float、运算不全、阈值/值语义不同）。关节公共层 `physics.joint`（`SixDofJoint*` 等）试做后因用户评估仍过重已整包撤回并恢复 `PhysicsWorld/PhysicsLevel`；SBW 将直接用原生 `New6Dof`，确有需要在 SBW 内自建薄适配，`JointAssembly` 取消。已覆盖发布 Maven Local：`cn.solarmoon:spark_core:1.20.1-2.0.0`（2026-12-22，jar SHA-256 `B7EB04BB…33EB0`，详见计划 §0.2）。SBW 接入（Phase 6）、多版本同步（Phase 7）、地形平滑消费路径、前馈稳定适配、真实 Forge/大坐标/性能验收未做 |
 
 ## 计划中
 
@@ -50,7 +51,6 @@
 | --- | --- |
 | [sbm_migration_plan.md](计划中/sbm_migration_plan.md) | 未实施：`build.gradle.kts` 无 SimpleBedrockModel 依赖，全仓无 `BakedBedrockModel`/`AnimationRunner` 等类型，模型层仍是自研 `animation/model/`。文中 `SimpleBedrockModel` 字样只是 MoLang 移植文件的 MIT 归属注释 |
 | [texture_partial_alpha_query_plan.md](计划中/texture_partial_alpha_query_plan.md) | 未实施：`client/texture/` 目录不存在，全仓搜不到 `PartialAlphaResult`、`TexturePartialAlphaQueries` 等符号；本文是实现契约，不表示 API 已存在 |
-
 ## 目录外文档
 
 `docs/` 根目录只保留不属于计划类的文档：
