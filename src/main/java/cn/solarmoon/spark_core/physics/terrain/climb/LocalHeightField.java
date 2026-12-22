@@ -75,24 +75,17 @@ import net.minecraft.world.level.block.state.BlockState;
  *
  * <p><b>查询现状与边界（{@link #getHeight}、{@link #getNormal}）。</b></p>
  * <ul>
- *   <li>{@code getHeight} 按主格点（钳制后的 {@code x0,z0}）的表面类型路由到硬质或软质平滑场，再对四角做双线性插值；
- *       若主格点为 NONE/未初始化，或四个角中<b>任意一个</b>为负无穷（包括权重为 0 的角、跨硬软交界或靠近断崖），
- *       整个查询返回 {@code -Infinity}。</li>
- *   <li>实现只把网格索引 {@code x0/z0} 钳制到 {@code [0, size-2]}，<b>不重新计算也不钳制</b>插值权重
- *       {@code fx = u - x0}、{@code fz = v - z0}。因此首格点左侧的半格、末格点右侧的半格以及整个网格之外
- *       都是<b>线性外推</b>，而不是夹取到边缘值或返回无效：可能得到有限但虚假的、甚至超出原采样范围的高度。
- *       最右/最下的一列（索引 {@code size-1}）永远不会作为主格点，只作为插值角点参与。</li>
- *   <li>本类不校验 {@code worldX/worldZ} 是否为有限值。{@code NaN} 经 {@code (int) Math.floor(NaN) -> 0}
- *       落入主格点 {@code (0, z0)}：若该处路由到 HARD/SOFT 且四角有限，结果是 {@code NaN}；若主格点为 NONE/未初始化，
- *       仍返回 {@code -Infinity}。其余非有限坐标按浮点运算传播，可能得到 {@code NaN} 或无穷。</li>
- *   <li><b>半径边界：</b>构造器不校验半径。{@code radius < 0} 时数组长度为负，构造即抛出
- *       {@link NegativeArraySizeException}；{@code radius == 0} 时 {@code size == 1}，对象可以构造，
- *       但 {@code getHeight} 的索引钳制会得到 {@code size - 2 == -1}，随后访问数组抛出
- *       {@link ArrayIndexOutOfBoundsException}（{@code getNormal}、{@code solveContact} 同样经由
- *       {@code getHeight} 抛出）。只有 {@code radius >= 1} 才能得到可用的查询行为。</li>
+ *   <li>{@code getHeight} 按主格点（{@code x0,z0}）的表面类型路由到硬质或软质平滑场，再对四角做双线性插值；
+ *       若高度场尚未初始化、坐标为非有限值、查询点越出采样格点中心包络 {@code [originX + 0.5, originX + size - 0.5]}
+ *       × {@code [originZ + 0.5, originZ + size - 0.5]}、主格点为 NONE，或四个角中<b>任意一个</b>为负无穷
+ *       （包括权重为 0 的角、跨硬软交界或靠近断崖），整个查询直接返回 {@code -Infinity}，不做线性外推，
+ *       让上层安全退回真实地形碰撞。</li>
+ *   <li>恰好落在末格点中心（{@code u == size - 1} 或 {@code v == size - 1}）时，索引归并到 {@code size - 2}
+ *       且权重取 {@code 1.0}，精确读取边缘采样点而不越界。</li>
+ *   <li><b>半径边界：</b>{@code radius < 0} 时构造即抛出 {@link NegativeArraySizeException}；
+ *       {@code radius == 0}（{@code size < 2}）时对象可构造但无插值单元，{@code getHeight} 直接返回 {@code -Infinity}。</li>
  *   <li>{@code getNormal} 使用固定步长 {@code eps = 0.5} 米做中心差分；四个采样中任意一个为无穷（包括
- *       {@code -Infinity} 的无效区域）时回退为竖直向上 {@code (0, 1, 0)}；{@code NaN} 不会被该检查拦截，
- *       会传播为各分量为 NaN 的单位化结果。</li>
+ *       {@code -Infinity} 的无效或越界区域）时回退为竖直向上 {@code (0, 1, 0)}。</li>
  * </ul>
  *
  * <p><b>接触求解现状（{@link #solveContact}）。</b>最多 3 次固定点迭代（当轮心与初始接触点距离平方
@@ -145,6 +138,8 @@ public class LocalHeightField {
      */
     private int originX;
     private int originZ;
+    /** 是否已经过至少一次 {@link #rebuild} 或 {@link #setColumn} 写入。 */
+    private boolean initialized;
 
     /**
      * 创建一个半径给定、尚未采样的局部高度场。
@@ -239,7 +234,7 @@ public class LocalHeightField {
      *
      * <p>调用线程：物理线程独占；本方法原地写内部数组，非线程安全。</p>
      */
-    void smooth() {
+    public void smooth() {
         smoothField(hardRawHeight, hardSmoothHeight, 3);
         smoothField(softRawHeight, softSmoothHeight, 3);
     }
@@ -322,13 +317,36 @@ public class LocalHeightField {
      * @param highestHeight 该列地表顶面的世界高度，单位为米；无地表时应传负无穷
      * @throws ArrayIndexOutOfBoundsException 当 {@code gx} 或 {@code gz} 越出网格范围时
      */
-    /** 包内/测试可见的原点设置入口，用于在不经 {@link #rebuild} 时直接设定网格左下角世界坐标。 */
-    void setOrigin(int originX, int originZ) {
+    /** 原点设置入口，用于在不经 {@link #rebuild} 时直接设定网格左下角世界坐标。 */
+    public void setOrigin(int originX, int originZ) {
         this.originX = originX;
         this.originZ = originZ;
     }
 
-    void setColumn(int gx, int gz, SurfaceType highestType, float highestHeight) {
+    /**
+     * 判断高度场是否已初始化，且指定方块列落在内缩 {@code margin} 格后的有效覆盖范围内。
+     *
+     * <p>高度场总网格列范围为 {@code [originX, originX + size - 1]} × {@code [originZ, originZ + size - 1]}。
+     * 取 {@code margin = 1} 时，目标方块内任意接触点连同 {@link #getNormal} 的 ±0.5 格中心差分采样均落在
+     * 合法双线性插值区间内，不会越界。</p>
+     *
+     * @param blockX 目标方块列的世界 X 坐标
+     * @param blockZ 目标方块列的世界 Z 坐标
+     * @param margin 距离网格边界保留的最小方块列数，负值按 0 处理
+     * @return 高度场已初始化且目标列位于内缩后的覆盖区间内时返回 {@code true}
+     */
+    public boolean coversBlock(int blockX, int blockZ, int margin) {
+        if (!initialized) return false;
+        int m = Math.max(0, margin);
+        int minX = originX + m;
+        int maxX = originX + size - 1 - m;
+        int minZ = originZ + m;
+        int maxZ = originZ + size - 1 - m;
+        return blockX >= minX && blockX <= maxX && blockZ >= minZ && blockZ <= maxZ;
+    }
+
+    public void setColumn(int gx, int gz, SurfaceType highestType, float highestHeight) {
+        initialized = true;
         surfaceType[gx][gz] = highestType;
         if (highestType == SurfaceType.HARD) {
             hardRawHeight[gx][gz] = highestHeight;
@@ -464,33 +482,21 @@ public class LocalHeightField {
      * 根据查询位置所在网格的表面类型，自动路由到硬质或软质高度场。
      * 硬质路面与软质地面的平滑结果彼此隔离，互不干扰。
      *
-     * <p><b>坐标映射。</b>{@code u = worldX - (originX + 0.5f)}、{@code v = worldZ - (originZ + 0.5f)}；
-     * {@code x0 = floor(u)}、{@code z0 = floor(v)}，再把 {@code x0/z0} 钳制到 {@code [0, size-2]}。
-     * 权重 {@code fx = u - x0}、{@code fz = v - z0} 在钳制后计算，不再限制在 {@code [0,1]}。</p>
+     * <p><b>坐标映射与越界保护。</b>{@code u = worldX - (originX + 0.5)}、{@code v = worldZ - (originZ + 0.5)}；
+     * 合法双线性插值区间为 {@code [0, size - 1]} × {@code [0, size - 1]}。未初始化、{@code size < 2}、
+     * 非有限坐标，或任一轴超出 {@code [0, size - 1]}（包括网格最外半格与网格外部）时直接返回
+     * {@link Float#NEGATIVE_INFINITY}，不做线性外推，让上层退回真实碰撞。恰好落在末格点中心
+     * （{@code u == size - 1} 或 {@code v == size - 1}）时索引归并到 {@code size - 2} 且权重取 {@code 1.0}。</p>
      *
-     * <p><b>边界外推现状。</b>首格点中心（{@code u = 0}）左侧的半格与更远处 {@code fx < 0}，末格点中心
-     * （{@code u = size-1}）右侧的半格与更远处 {@code fx > 1}；{@code z} 方向同理。索引被钳制到边缘插值格，
-     * 权重保留负值或大于 1 的值，所以结果是沿边缘插值格平面的<b>线性外推</b>，不是夹取到边缘高度，
-     * 网格外也不会自动返回负无穷；可得到有限、虚假或超出采样范围的数值。只有插值所涉及的主格点为 NONE/未初始化，
-     * 或四角中任一角为负无穷时，才返回 {@link Float#NEGATIVE_INFINITY}。</p>
+     * <p><b>表面路由。</b>使用主格点 {@code surfaceType[x0][z0]}：HARD 读取硬质平滑场，SOFT 读取软质平滑场，
+     * 其余返回负无穷。当两列属于不同材质、主格点为 NONE、或所选场在任一角为负无穷时，返回负无穷——即使该角权重为 0。</p>
      *
-     * <p><b>表面路由。</b>使用钳制后的主格点 {@code surfaceType[x0][z0]}：HARD 读取硬质平滑场，SOFT 读取软质平滑场，
-     * 其余返回负无穷。最右/最下索引 {@code size-1} 的列不会成为主格点（只作为角点）；当两列属于不同材质、
-     * 或主格点为 NONE、或所选场在任一角为负无穷时，返回负无穷——即使该角权重为 0，或查询点位于某列中心。</p>
-     *
-     * <p><b>NaN 现状。</b>不做有限性校验。{@code NaN} 经 {@code floor} 转 int 得 {@code x0 = 0}/{@code z0 = 0}，
-     * 权重仍为 NaN：若主格点路由到有限四角的 HARD/SOFT 场，返回 NaN；若主格点为 NONE/未初始化，返回负无穷。
-     * 其它非有限坐标按浮点运算传播。</p>
-     *
-     * <p><b>异常。</b>{@code radius == 0} 时 {@code size - 2 == -1}，任何输入（包括 NaN）都会在访问
-     * {@code surfaceType[-1][...]} 时抛出 {@link ArrayIndexOutOfBoundsException}；{@code radius < 0} 在构造时已失败。
-     * 调用线程：物理线程独占（读取可变数组，无同步）。</p>
+     * <p>调用线程：物理线程独占（读取可变数组，无同步）。</p>
      *
      * @param worldX 查询点的世界 X 坐标（方块坐标，单位为米）
      * @param worldZ 查询点的世界 Z 坐标（方块坐标，单位为米）
-     * @return 高度场表面世界 Y（米）；该位置无表面（主格点 NONE/未初始化）或四角任一角为断崖/跨材质时返回
-     *         {@link Float#NEGATIVE_INFINITY}；NaN 输入见上
-     * @throws ArrayIndexOutOfBoundsException 当高度场半径小于 1（特别是半径 0）时
+     * @return 高度场表面世界 Y（米）；未初始化、越界、非有限坐标、无表面或四角任一角为断崖/跨材质时返回
+     *         {@link Float#NEGATIVE_INFINITY}
      */
     public float getHeight(float worldX, float worldZ) {
         return getHeight((double) worldX, (double) worldZ);
@@ -501,19 +507,26 @@ public class LocalHeightField {
      *
      * <p>世界坐标超出 {@code ±8.3e6} 时单精度 {@code float} 已无法表达 0.5 格精度；
      * 本重载先在双精度下减去 {@code originX + 0.5} / {@code originZ + 0.5} 再计算网格索引与权重，
-     * 保证远坐标与 GameTest 随机原点下双线性插值不漂移。</p>
+     * 保证远坐标与 GameTest 随机原点下双线性插值不漂移。未初始化、非有限坐标、{@code size < 2}
+     * 或越出采样格点中心包络 {@code [0, size - 1]} 时直接返回 {@link Float#NEGATIVE_INFINITY}，
+     * 不做线性外推，让消费方安全退回真实碰撞。</p>
      */
     public float getHeight(double worldX, double worldZ) {
+        if (!initialized || size < 2 || !Double.isFinite(worldX) || !Double.isFinite(worldZ)) {
+            return Float.NEGATIVE_INFINITY;
+        }
         // 将世界坐标映射到网格坐标（网格原点为左下角方块中心）
         double u = worldX - (originX + 0.5);
         double v = worldZ - (originZ + 0.5);
 
+        // 越出采样格点中心包络 [0, size - 1] 时拒绝线性外推，返回负无穷让上层退回真实碰撞。
+        double maxCoord = size - 1;
+        if (u < 0.0 || u > maxCoord || v < 0.0 || v > maxCoord) {
+            return Float.NEGATIVE_INFINITY;
+        }
+
         int x0 = (int) Math.floor(u);
         int z0 = (int) Math.floor(v);
-
-        // 边界裁剪（允许的网格索引范围 [0, size-1] 对应 u ∈ [-0.5, size-0.5)）
-        if (x0 < 0) x0 = 0;
-        if (z0 < 0) z0 = 0;
         if (x0 >= size - 1) x0 = size - 2;
         if (z0 >= size - 1) z0 = size - 2;
 
