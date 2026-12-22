@@ -460,7 +460,7 @@ abstract class PhysicsLevel(
         stateFlow.value = PhysicsLevelState.IDLE
 
         if (::terrainManager.isInitialized) terrainManager.destroy()
-        if (::blockShapeManager.isInitialized) blockShapeManager.SHAPE_CACHE.clear()
+        if (::blockShapeManager.isInitialized) blockShapeManager.clear()
         if (::world.isInitialized) world.destroy()
         hostManager.clear()
     }
