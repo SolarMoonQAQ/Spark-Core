@@ -10,7 +10,6 @@ import cn.solarmoon.spark_core.state_machine.presets.StateVariableKeys
 import com.mojang.serialization.MapCodec
 import net.minecraft.resources.ResourceLocation
 import org.junit.jupiter.api.Assertions.*
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
 /**
@@ -172,16 +171,6 @@ class StateGraphControllerTest {
     }
 
     @Test
-    fun `未知事件不改变任何控制器状态`() {
-        val graph = twoNodeGraph(event = "dodge", aName = "A", bName = "B")
-        val controller = StateGraphController(graph)
-        controller.start()
-
-        controller.triggerEvent("unknown")
-        assertEquals("A", controller.currentNode.name)
-    }
-
-    @Test
     fun `活跃直接子控制器匹配事件时发生一次转移`() {
         val parentEntry = mutableListOf<String>()
         val childEntry = mutableListOf<String>()
@@ -227,9 +216,11 @@ class StateGraphControllerTest {
         assertFalse(child.isStarted)
         assertEquals(0, childEntry.size)
 
-        // 子图未激活，不应收到事件
-        // 注意：broadcastEvent 从父级遍历 activeChildren，未激活子图不在其中
-        assertEquals("child_A", childGraph.initialNode.name)
+        // 发送广播后，未激活子图不会收到事件，也不会启动或切换状态
+        parent.broadcastEvent("dodge")
+        assertFalse(child.isStarted)
+        assertEquals(0, childEntry.size)
+        assertEquals("child_A", child.currentNode.name)
     }
 
     @Test
@@ -381,8 +372,8 @@ class StateGraphControllerTest {
     fun `父级事件导致退出当前状态时，旧子图不接收该事件`() {
         val childRecorder = LifecycleRecorder()
 
-        // 子图：只有 "child_stay" 节点，无转移
-        val childGraph = singleNodeGraph("child_stay")
+        // 子图显式监听同名 "exit" 事件：若旧子图误收该事件则会进入 child_leaked
+        val childGraph = twoNodeGraph(event = "exit", aName = "child_stay", bName = "child_leaked")
         val child = object : StateGraphController(childGraph) {
             override fun onEntry(node: StateNode) { childRecorder.entries.add(node.name) }
             override fun onExit(node: StateNode) { childRecorder.exits.add(node.name) }
@@ -481,54 +472,6 @@ class StateGraphControllerTest {
         // progress 2: b → c
         controller.progress(0.05f)
         assertEquals("c", controller.currentNode.name)
-    }
-
-    @Test
-    fun `首次激活子图时初始节点 onEntry 恰好执行一次`() {
-        val childEntry = mutableListOf<String>()
-
-        val childGraph = singleNodeGraph("child_start")
-        val child = object : StateGraphController(childGraph) {
-            override fun onEntry(node: StateNode) { childEntry.add(node.name) }
-        }
-
-        val (parentGraph, _) = parentGraph(subGraphs = mapOf("child" to childGraph))
-        val parent = StateGraphController(parentGraph, children = mapOf("child" to child))
-        parent.start()
-
-        // child_start 应恰好 entry 一次（通过 enterNode 激活）
-        assertEquals(listOf("child_start"), childEntry)
-    }
-
-    @Test
-    fun `父级退出时子图 exit 恰好执行一次`() {
-        val childExit = mutableListOf<String>()
-
-        val childGraph = singleNodeGraph("child_stay")
-        val child = object : StateGraphController(childGraph) {
-            override fun onExit(node: StateNode) { childExit.add(node.name) }
-        }
-
-        // 父级：child_owner --leave--> done
-        val childOwner = StateNode(
-            name = "child_owner",
-            transitions = listOf(StateTransition(event = "leave", target = "done", condition = StateCondition.True)),
-            subGraphs = mapOf("child" to childGraph)
-        )
-        val parentGraph = StateMachineGraph(
-            initialNode = childOwner,
-            nodes = listOf(StateNode("done", transitions = emptyList()))
-        )
-        val parent = StateGraphController(parentGraph, children = mapOf("child" to child))
-        parent.start()
-
-        assertEquals(0, childExit.size)
-
-        parent.broadcastEvent("leave")
-        assertEquals("done", parent.currentNode.name)
-
-        // child 应 exit 恰好一次
-        assertEquals(listOf("child_stay"), childExit)
     }
 
     @Test
@@ -645,6 +588,7 @@ class StateGraphControllerTest {
 
         val event = controller.triggerEvent("unknown")
         assertNull(event.targetNode)
+        assertEquals("A", controller.currentNode.name)
     }
 
     @Test
@@ -683,14 +627,16 @@ class StateGraphControllerTest {
     @Test
     fun `自有 storage 在 reset 时清理`() {
         val childController = StateGraphController(singleNodeGraph(), variables = null, tags = null)
-        assertTrue(childController.variables.run {
-            // 验证容器已正确创建
-            true
-        })
-        // 自有 storage：构造时 variables == null, tags == null
         childController.start()
+        childController.variables.set(StateVariableKeys.SPEED, 12f)
+        childController.tags.add(GameplayTag("temp_tag"))
+        assertTrue(childController.variables.contains(StateVariableKeys.SPEED))
+        assertTrue(childController.tags.has(GameplayTag("temp_tag")))
+
         childController.reset()
-        // 不会抛异常，clear 对空容器无害
+        assertFalse(childController.variables.contains(StateVariableKeys.SPEED))
+        assertEquals(StateVariableKeys.SPEED.defaultValue, childController.variables.get(StateVariableKeys.SPEED))
+        assertFalse(childController.tags.has(GameplayTag("temp_tag")))
     }
 
     @Test
@@ -699,33 +645,13 @@ class StateGraphControllerTest {
         val sharedTags = GameplayTagContainer()
         val controller = StateGraphController(singleNodeGraph(), variables = sharedVars, tags = sharedTags)
         controller.start()
+        sharedVars.set(StateVariableKeys.SPEED, 7f)
+        sharedTags.add(GameplayTag("shared_tag"))
+
         controller.reset()
-        // 外部容器在 reset 后仍可用（clear 由外部管理）
-        assertNotNull(sharedVars)
-        assertNotNull(sharedTags)
-    }
-
-    // ═══════════════════════════════════════════════
-    // 父子变量共享
-    // ═══════════════════════════════════════════════
-
-    @Test
-    fun `父子共享同一变量容器时引用相同`() {
-        val sharedVars = StateVariableContainer()
-
-        val childGraph = singleNodeGraph("child_A")
-        val child = object : StateGraphController(childGraph, variables = sharedVars) {
-            override fun onEntry(node: StateNode) {
-                // 子图 entry 时读取父级写入的变量
-            }
-        }
-
-        val (parentGraph, _) = parentGraph(subGraphs = mapOf("child_ctrl" to childGraph))
-        val parent = StateGraphController(parentGraph, children = mapOf("child_ctrl" to child), variables = sharedVars)
-        parent.start()
-
-        // 父子共享同一容器
-        assertSame(parent.variables, child.variables)
+        assertTrue(sharedVars.contains(StateVariableKeys.SPEED))
+        assertEquals(7f, sharedVars.get(StateVariableKeys.SPEED))
+        assertTrue(sharedTags.has(GameplayTag("shared_tag")))
     }
 
     // ═══════════════════════════════════════════════

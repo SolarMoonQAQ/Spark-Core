@@ -1,6 +1,8 @@
 package cn.solarmoon.spark_core.animation.anim
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -104,5 +106,12 @@ class AnimLayerBlendTest {
         layer.animations.add(instance(holder, anim("X" to bone()), 0.5f))
 
         assertEquals(1.0f, layer.getBoneWeight("X"), 1e-6f)
+    }
+
+    @Test
+    fun persistentSlotsSitBelowAmbientAndRejectOutOfRange() {
+        assertTrue(AnimGroups.persistent(AnimGroups.PERSISTENT_SLOTS - 1) < AnimGroups.AMBIENT)
+        assertThrows(IllegalArgumentException::class.java) { AnimGroups.persistent(-1) }
+        assertThrows(IllegalArgumentException::class.java) { AnimGroups.persistent(AnimGroups.PERSISTENT_SLOTS) }
     }
 }

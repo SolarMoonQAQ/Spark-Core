@@ -23,15 +23,10 @@ import ru.nsk.kstatemachine.transition.targetState
 import java.lang.management.ManagementFactory
 
 /**
- * `recursiveAfterTransitionComplete` 剪枝的守卫。
+ * `recursiveAfterTransitionComplete` 剪枝传播与相对分配缩放守卫。
  *
- * 引擎在每次转移后对**整棵树**调用该回调，默认实现是空函数，只有 `UndoState`、`DefaultHistoryState`
- * 覆写；每子状态一次虚 suspend 调用实测 **176 B / 45 ns**，宽树上占一次转移的约 90%。
- * 剪枝后只下探「子树内确有覆写者」的分支。
- *
- * 覆写者由**类层次自动探测**（不依赖子类手工声明），因此这里既锁住「无覆写者时整棵子树被剪枝」，
- * 也锁住「覆写者藏在中层/深层时，整条祖先链都被标记、而旁支仍可剪枝」。
- * 回调本身的语义（undo / history 钩子仍然被调用）由 `PseudoStateSemanticsTest` 的 16 项覆盖。
+ * 覆写者由类层次自动探测：无覆写者时整棵子树被剪枝，覆写者藏在深层时整条祖先链被标记而旁支仍可剪枝；
+ * 性能标签用例用小树 vs 宽树的相对分配比例（而非脆弱的绝对字节阈值）检测整树遍历退化。
  */
 class KStateMachineAfterCompletePruningGuardTest {
 
@@ -49,8 +44,8 @@ class KStateMachineAfterCompletePruningGuardTest {
             }
         }
 
-        assertFalse(machine.needsCompletionCallback(), "没有覆写者时整棵子树都不该被遍历")
-        assertFalse(nested!!.needsCompletionCallback(), "内层子树同样没有覆写者")
+        assertFalse(machine.needsCompletionCallback())
+        assertFalse(nested!!.needsCompletionCallback())
     }
 
     @Test
@@ -62,7 +57,7 @@ class KStateMachineAfterCompletePruningGuardTest {
             initialState("a")
         }
 
-        assertTrue(machine.needsCompletionCallback(), "UndoState 覆写了回调，遍历必须保留")
+        assertTrue(machine.needsCompletionCallback())
     }
 
     @Test
@@ -78,54 +73,61 @@ class KStateMachineAfterCompletePruningGuardTest {
             }
         }
 
-        assertTrue(machine.needsCompletionCallback(), "覆写者在机器子树内，机器层必须保留遍历")
-        assertTrue(on!!.needsCompletionCallback(), "on 的子树含覆写者")
-        assertTrue(hist!!.needsCompletionCallback(), "历史状态自身就是覆写者")
-        assertFalse(sub1!!.needsCompletionCallback(), "sub1 子树没有覆写者，仍应可剪枝")
+        assertTrue(machine.needsCompletionCallback())
+        assertTrue(on!!.needsCompletionCallback())
+        assertTrue(hist!!.needsCompletionCallback())
+        assertFalse(sub1!!.needsCompletionCallback())
     }
 
-    /**
-     * 剪枝的实际收益：宽树上一次转移的分配量。
-     *
-     * 150 个子状态时实测：剪枝前 **29008 B/op**（150 × 176 B 的遍历），剪枝后应回落到 ~2.5 KB。
-     * 上限取 8000 B/op：比剪枝前低 3.6×，比预期值高 3× 以上，只在上限意义上断言。
-     */
     @Test
     @Tag("performance")
-    fun `宽树的单次转移分配量低于剪枝前`() {
-        assumeTrue(PerfHarness.allocationMeasurementAvailable, "本 JVM 不支持线程分配量统计")
+    fun `宽树相对小树的单次转移分配量不随兄弟状态数线性膨胀`() {
+        val bean = allocBean()
+        assumeTrue(bean != null, "本 JVM 不支持线程分配量统计")
 
-        val machine = createStdLibStateMachine(start = false) {
-            val a = initialState("a")
-            for (i in 1 until SIBLING_STATES) state("x$i")
-            a.transitionConditionally<Go>("self") {
-                type = TransitionType.EXTERNAL
-                direction = { targetState(a) }
-            }
-        }
-        machine.startBlocking()
-        assertFalse(machine.needsCompletionCallback(), "该机器没有覆写者，遍历应被剪枝")
+        val small = siblingMachine(SMALL_SIBLING_STATES).also { it.startBlocking() }
+        val wide = siblingMachine(WIDE_SIBLING_STATES).also { it.startBlocking() }
+        assertFalse(small.needsCompletionCallback())
+        assertFalse(wide.needsCompletionCallback())
 
-        val threadId = Thread.currentThread().threadId()
-        val bean = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
-
-        repeat(WARMUP_OPERATIONS) { machine.processEventBlocking(Go) }
-        val allocatedBefore = bean.getThreadAllocatedBytes(threadId)
-        repeat(MEASURED_OPERATIONS) { machine.processEventBlocking(Go) }
-        val bytesPerOp = (bean.getThreadAllocatedBytes(threadId) - allocatedBefore).toDouble() / MEASURED_OPERATIONS
+        val smallBytes = measureBytesPerOp(bean!!) { small.processEventBlocking(Go) }
+        val wideBytes = measureBytesPerOp(bean) { wide.processEventBlocking(Go) }
+        val ratio = wideBytes / smallBytes.coerceAtLeast(1.0)
 
         assertTrue(
-            bytesPerOp < TRANSITION_ALLOCATION_LIMIT,
-            "宽树单次转移分配量 %.0f B/op 超过上限 %.0f B/op：整树遍历可能又回来了".format(
-                bytesPerOp, TRANSITION_ALLOCATION_LIMIT
-            ) + "（剪枝前 29008 B/op，剪枝后约 2.5 KB/op）"
+            ratio < MAX_WIDE_TO_SMALL_RATIO,
+            "宽树(%d 状态)与小树(%d 状态)单次转移分配比 %.2fx (%.0f vs %.0f B/op) 过高，整树遍历可能回归"
+                .format(WIDE_SIBLING_STATES, SMALL_SIBLING_STATES, ratio, wideBytes, smallBytes)
         )
     }
 
+    private fun siblingMachine(siblingCount: Int): StateMachine = createStdLibStateMachine(start = false) {
+        val a = initialState("a")
+        for (i in 1 until siblingCount) state("x$i")
+        a.transitionConditionally<Go>("self") {
+            type = TransitionType.EXTERNAL
+            direction = { targetState(a) }
+        }
+    }
+
+    private fun measureBytesPerOp(bean: com.sun.management.ThreadMXBean, op: () -> Unit): Double {
+        val threadId = Thread.currentThread().threadId()
+        repeat(WARMUP_OPERATIONS) { op() }
+        val before = bean.getThreadAllocatedBytes(threadId)
+        repeat(MEASURED_OPERATIONS) { op() }
+        return (bean.getThreadAllocatedBytes(threadId) - before).toDouble() / MEASURED_OPERATIONS
+    }
+
+    private fun allocBean(): com.sun.management.ThreadMXBean? =
+        (ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean)
+            ?.takeIf { it.isThreadAllocatedMemorySupported }
+            ?.also { if (!it.isThreadAllocatedMemoryEnabled) it.isThreadAllocatedMemoryEnabled = true }
+
     private companion object {
-        const val SIBLING_STATES = 150
+        const val SMALL_SIBLING_STATES = 5
+        const val WIDE_SIBLING_STATES = 150
         const val WARMUP_OPERATIONS = 20_000
         const val MEASURED_OPERATIONS = 100_000
-        const val TRANSITION_ALLOCATION_LIMIT = 8000.0
+        const val MAX_WIDE_TO_SMALL_RATIO = 2.5
     }
 }

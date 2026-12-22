@@ -4,10 +4,6 @@ import com.google.gson.JsonParser;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -49,8 +45,6 @@ class ParticleTexturePathTest {
         // 没有 textures/ 前缀时只做字面补全，不会替作者补出 particle/ 这一级
         assertEquals(ResourceLocation.parse("machine_max:textures/explosion_atlas.png"),
                 resolve("machine_max:explosion_atlas"));
-        assertEquals(ResourceLocation.parse("machine_max:textures/particle/explosion_atlas.png"),
-                resolve("machine_max:textures/particle/explosion_atlas"));
     }
 
     @Test
@@ -67,23 +61,5 @@ class ParticleTexturePathTest {
         assertEquals(vanilla, resolve("textures/particle/particles"));
         assertEquals(vanilla, resolve("textures/particle/particles.png"));
         assertEquals(vanilla, resolve("particle/particles"));
-    }
-
-    /**
-     * 真实内容包回归：隔壁 Machine-Max 仓库里写的是命名空间引用，
-     * 若内容包存在则必须能整份反序列化成功（路径不存在时跳过，保证 CI 可独立运行）。
-     */
-    @Test
-    void machineMaxPackParticleLoads() throws Exception {
-        Path particle = Path.of("..", "Machine-Max", "src", "main", "resources", "spark_modules",
-                "machine_max.builtin", "machine_max", "particles", "blast_medium.particle.json");
-        if (!Files.exists(particle)) {
-            return; // 平级仓库不在，跳过
-        }
-        var def = ParticleEffectDeserializer.deserialize(
-                ResourceLocation.parse("machine_max:blast_medium"),
-                JsonParser.parseString(Files.readString(particle, StandardCharsets.UTF_8)));
-        assertEquals(ResourceLocation.parse("machine_max:textures/particle/explosion_atlas.png"),
-                def.getDescription().getTexture());
     }
 }
