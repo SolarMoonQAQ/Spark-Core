@@ -15,6 +15,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -108,5 +109,63 @@ class ClimbWallTest {
 
         assertFalse(wall.speculative());
         assertEquals(new Vector3f(-1, 0, 0), wall.normal());
+    }
+
+    @Test
+    void detectsBothZAxisFacesWithExpectedNormals() {
+        ClimbWall south = ClimbWall.find(new BlockPos(0, 0, 12),
+                new Vector3f(0.5f, 0.64f, 12.08f), new Vector3f(0f, 0f, -5.3f),
+                RADIUS, 0.565f, STEP, DT, MAX_DEPTH, Set.of(new BlockPos(0, 0, 12)),
+                pos -> pos.getX() == 0 && pos.getZ() == 11
+                        ? (pos.getY() == 0 ? 1.0 : pos.getY() == 1 ? 2.0 : Double.NaN) : Double.NaN,
+                (pos, face, point) -> pos.getX() == 0 && pos.getY() == 0 && pos.getZ() == 11
+                        && face == Direction.SOUTH && point.y >= 0f && point.y <= 1f);
+        assertNotNull(south);
+        assertEquals(new BlockPos(0, 0, 11), south.obstacle());
+        assertEquals(new Vector3f(0f, 0f, 1f), south.normal());
+        assertTrue(south.speculative());
+
+        ClimbWall north = ClimbWall.find(new BlockPos(0, 0, 12),
+                new Vector3f(0.5f, 0.64f, 12.01f), new Vector3f(0f, 0f, 5f),
+                RADIUS, 0.565f, STEP, DT, MAX_DEPTH, Set.of(new BlockPos(0, 0, 11)),
+                pos -> pos.getX() == 0 && pos.getZ() == 12
+                        ? (pos.getY() == 0 ? 1.0 : pos.getY() == 1 ? 2.0 : Double.NaN) : Double.NaN,
+                (pos, face, point) -> pos.getX() == 0 && pos.getY() == 0 && pos.getZ() == 12
+                        && face == Direction.NORTH && point.y >= 0f && point.y <= 1f);
+        assertNotNull(north);
+        assertEquals(new BlockPos(0, 0, 12), north.obstacle());
+        assertEquals(new Vector3f(0f, 0f, -1f), north.normal());
+        assertFalse(north.speculative());
+        assertEquals(MAX_DEPTH, north.penetration(), 1.0e-6f);
+    }
+
+    @Test
+    void prioritizesLargerPredictedPenetrationThenHigherApproachSpeed() {
+        // Equal predicted penetration (0.1875) with higher Z approach speed (3 vs 2) -> Z wins.
+        ClimbWall byApproach = dualAxisWall(12.09375f, 12.109375f, -2f, -3f);
+        assertNotNull(byApproach);
+        assertEquals(new BlockPos(12, 0, 11), byApproach.obstacle());
+        assertEquals(new Vector3f(0f, 0f, 1f), byApproach.normal());
+
+        // Larger Z predicted penetration (0.234375 vs 0.21875) wins even with lower approach speed (1 vs 6).
+        ClimbWall byPenetration = dualAxisWall(12.125f, 12.03125f, -6f, -1f);
+        assertNotNull(byPenetration);
+        assertEquals(new BlockPos(12, 0, 11), byPenetration.obstacle());
+        assertEquals(new Vector3f(0f, 0f, 1f), byPenetration.normal());
+    }
+
+    private static ClimbWall dualAxisWall(float centerX, float centerZ, float vx, float vz) {
+        return ClimbWall.find(new BlockPos(12, 0, 12),
+                new Vector3f(centerX, 0.64f, centerZ), new Vector3f(vx, 0f, vz),
+                0.25f, 0.565f, STEP, 1f / 64f, MAX_DEPTH, Set.of(new BlockPos(12, 0, 12)),
+                pos -> {
+                    boolean xObs = pos.getX() == 11 && pos.getZ() == 12;
+                    boolean zObs = pos.getX() == 12 && pos.getZ() == 11;
+                    if (!xObs && !zObs) return Double.NaN;
+                    return pos.getY() == 0 ? 1.0 : pos.getY() == 1 ? 2.0 : Double.NaN;
+                },
+                (pos, face, point) -> pos.getY() == 0 && point.y >= 0f && point.y <= 1f
+                        && ((face == Direction.EAST && pos.getX() == 11 && pos.getZ() == 12)
+                        || (face == Direction.SOUTH && pos.getX() == 12 && pos.getZ() == 11)));
     }
 }

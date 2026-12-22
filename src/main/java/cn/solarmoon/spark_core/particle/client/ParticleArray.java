@@ -59,8 +59,7 @@ public class ParticleArray {
      * {@code particle_appearance_billboard.size} 与 {@code particle_motion_collision.collision_radius}
      * 是逐 tick 从 MoLang 求值的，变换矩阵碰不到它们，故在此存一份乘数。
      * <p>
-     * 尺寸与碰撞半径共用同一个倍率，保证「贴图正好落在方块表面」这一不变式在任意缩放下成立
-     * （见 {@code CollisionTestParticleContentTest} 的视觉/碰撞半边长断言）。
+     * 尺寸与碰撞半径共用同一个倍率，保证「贴图正好落在方块表面」这一不变式在任意缩放下成立。
      * 局部空间模式下发射器变换由渲染期父矩阵承载、已在渲染时缩放 quad，且该模式下碰撞被门控
      * （见 {@code ParticleEffectDeserializer} 的 worldSpace 判定），故此处为 1。
      */

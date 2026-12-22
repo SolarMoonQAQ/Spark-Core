@@ -12,25 +12,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link BeltPath2D} 的纯 JUnit 行为契约（自 Machine-Max {@code util/geometry} 原样迁移，
- * 基线提交 {@code e2efdfbd}）。
+ * {@link BeltPath2D} 的纯 JUnit 行为契约（自 Machine-Max {@code util/geometry} 迁移并补充
+ * 凸包边界、{@code DegenerateLayoutException}、凸包轮缘恢复与 {@code SagBuffer} 扩容缩回等用例）。
  *
  * <p>不启动 Minecraft，也不加载 Bullet；只检查 2D 几何。覆盖凸布局、平地、2 轮 stadium/包含、
  * 抬起/降低负重轮、锚定顺序（三角形 vs 抬起中间轮）、反向输入、弧长采样、无自交/不切入轮子
  * 与非法输入。</p>
- *
- * <p>本类保留原 34 个用例及断言不变（仅修改包名），这 34 个原用例是 MM 与 Spark-Core 两份实现的
- * 共享契约；Java 17 机械替换（{@code Math.clamp} 的 NaN/{@code -0.0} 语义、{@code getFirst/getLast} 替换）、
- * {@code withSag} 缓冲复用/{@code heights} 写入、异常分类以及更大随机轮组等补充用例仅在 Spark-Core，
- * 位于同包的
- * {@code BeltPath2DJava17CompatTest}、{@code BeltPath2DSagContractTest}、
- * {@code BeltPath2DExceptionContractTest}、{@code BeltPath2DLargeRandomTest} 与
- * {@code GeometryValueTypesTest}。</p>
  */
 class BeltPath2DTest {
     @Test
@@ -808,5 +801,99 @@ class BeltPath2DTest {
         ));
         assertEquals(2, collinear.size());
         assertEquals(4.0, ConvexHull2D.perimeter(collinear), 1e-9);
+    }
+
+    @Test
+    void convexHullMergesNearDuplicatesAndHandlesZeroRadiusCircles() {
+        List<Vec2> nearDuplicates = ConvexHull2D.hull(List.of(
+                new Vec2(0, 0), new Vec2(5e-13, -5e-13), new Vec2(2, 0), new Vec2(2, 2)));
+        assertEquals(List.of(new Vec2(0, 0), new Vec2(2, 0), new Vec2(2, 2)), nearDuplicates);
+
+        List<Circle2D> circles = List.of(new Circle2D(1, 2, 0), new Circle2D(0, 0, .5));
+        List<Vec2> samples = ConvexHull2D.sampleCircles(circles, 4);
+        assertEquals(5, samples.size());
+        assertEquals(new Vec2(1, 2), samples.get(0));
+
+        List<Vec2> hull = ConvexHull2D.hullOfCircles(circles, 16);
+        assertTrue(hull.contains(new Vec2(1, 2)));
+    }
+
+    @Test
+    void limitSagReturnsZeroForArcSegmentsAndInvalidInputs() {
+        BeltPath2D base = BeltPath2D.build(List.of(new Circle2D(0, 0, .4), new Circle2D(3, 0, .4)), EPS, false);
+        BeltPath2D.Segment upper = base.segments().stream()
+                .filter(s -> s.isStraight() && s.start().y() > 0).findFirst().orElseThrow();
+        BeltPath2D.Segment arc = base.segments().stream()
+                .filter(s -> !s.isStraight()).findFirst().orElseThrow();
+
+        assertEquals(0.0, base.limitSag(arc, new Vec2(0, -1), .12), 0.0);
+        assertEquals(0.0, base.limitSag(upper, Vec2.ZERO, .12), 0.0);
+        assertEquals(0.0, base.limitSag(upper, new Vec2(Double.NaN, -1), .12), 0.0);
+        assertEquals(0.0, base.limitSag(upper, new Vec2(0, -1), Double.NaN), 0.0);
+        assertEquals(0.0, base.limitSag(upper, new Vec2(0, -1), -0.1), 0.0);
+    }
+
+    @Test
+    void adjacentCoincidentCentersThrowDegenerateLayoutException() {
+        double tiny = 1e-7;
+        List<Circle2D> coincident = List.of(
+                new Circle2D(0, 0, tiny), new Circle2D(0, 0, tiny), new Circle2D(1, 0, tiny));
+        assertFalse(BeltPath2D.hasOverlappingWheels(coincident));
+        BeltPath2D.DegenerateLayoutException error = assertThrows(
+                BeltPath2D.DegenerateLayoutException.class, () -> BeltPath2D.build(coincident, EPS, false));
+        assertTrue(error instanceof IllegalArgumentException);
+    }
+
+    @Test
+    void convexFallbackRecoversExposedWheelContactsAndSkipsNestedWheel() {
+        BeltPath2D hull = BeltPath2D.convexFallback(List.of(new Circle2D(0, 0, .4), new Circle2D(3, 0, .4)));
+        for (int wheel = 0; wheel < 2; wheel++) {
+            BeltPath2D.ArcContact recovered = hull.wheelContact(wheel);
+            assertNotNull(recovered);
+            assertEquals(wheel, recovered.wheelIndex());
+            assertEquals(PI, Math.abs(recovered.sweep()), 1e-9);
+            assertEquals(.4 * PI, recovered.contactLength(), 1e-9);
+        }
+
+        BeltPath2D nested = BeltPath2D.convexFallback(
+                List.of(new Circle2D(0, 0, 1), new Circle2D(0, 0, .2), new Circle2D(3, 0, .5)));
+        assertNotNull(nested.wheelContact(0));
+        assertNull(nested.wheelContact(1));
+        assertNotNull(nested.wheelContact(2));
+    }
+
+    @Test
+    void sagBufferGrowsForLargerPathAndReusesCleanlyWhenShrinkingBack() {
+        BeltPath2D base = BeltPath2D.build(List.of(new Circle2D(0, 0, .4), new Circle2D(3, 0, .4)), EPS, false);
+        BeltPath2D.SagBuffer buffer = new BeltPath2D.SagBuffer();
+        Vec2 down = new Vec2(0, -1);
+
+        double[] smallHeights = base.segments().stream()
+                .mapToDouble(s -> s.isStraight() && s.start().y() > 0 ? .05 : 0).toArray();
+        BeltPath2D small = base.withSag(down, smallHeights, buffer);
+        assertNotSame(base, small);
+        int smallPointCount = small.points().size();
+
+        Random random = new Random(0xB317);
+        List<Circle2D> wideWheels = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            wideWheels.add(new Circle2D(i * 1.2,
+                    i == 0 || i == 11 ? 0 : random.nextDouble() * .6 - .2,
+                    .25 + random.nextDouble() * .2));
+        }
+        BeltPath2D bigBase = BeltPath2D.build(wideWheels, EPS, false);
+        double[] bigHeights = bigBase.segments().stream()
+                .mapToDouble(s -> s.isStraight() && s.direction().y() >= 0 ? .1 : 0).toArray();
+        BeltPath2D big = bigBase.withSag(down, bigHeights, buffer);
+        assertNotSame(bigBase, big);
+        assertTrue(big.points().size() > smallPointCount);
+
+        double[] shrinkHeights = base.segments().stream()
+                .mapToDouble(s -> s.isStraight() && s.start().y() > 0 ? .03 : 0).toArray();
+        BeltPath2D smallAgain = base.withSag(down, shrinkHeights, buffer);
+        assertNotSame(base, smallAgain);
+        assertEquals(smallPointCount, smallAgain.points().size());
+        double mid = smallAgain.length() * .5;
+        assertEquals(mid, smallAgain.distanceAt(smallAgain.sampleAt(mid).point()), 1e-8);
     }
 }

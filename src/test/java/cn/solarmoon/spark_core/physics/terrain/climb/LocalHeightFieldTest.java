@@ -54,4 +54,139 @@ class LocalHeightFieldTest {
         }
         field.smooth();
     }
+
+    @Test
+    void bilinearInterpolationMatchesCellWeights() {
+        var field = new LocalHeightField(1);
+        for (int gx = 0; gx < 3; gx++) {
+            for (int gz = 0; gz < 3; gz++) {
+                field.setColumn(gx, gz, HARD, 10f * gx + gz + 1f);
+            }
+        }
+        assertEquals(1f, field.getHeight(0.5f, 0.5f));
+        assertEquals(12f, field.getHeight(1.5f, 1.5f));
+        assertEquals(4.25f, field.getHeight(0.75f, 1.25f), 1.0e-6f);
+        assertEquals(10.25f, field.getHeight(1.25f, 2.25f), 1.0e-6f);
+    }
+
+    @Test
+    void hardAndSoftFieldsSmoothInIsolationAndInterfaceReturnsNegativeInfinity() {
+        for (float[] pair : new float[][]{{4f, 2f}, {2f, 6f}}) {
+            var field = new LocalHeightField(2);
+            for (int gx = 0; gx < 5; gx++) {
+                for (int gz = 0; gz < 5; gz++) {
+                    boolean hard = gx < 2;
+                    field.setColumn(gx, gz, hard ? HARD : SOFT, hard ? pair[0] : pair[1]);
+                }
+            }
+            field.smooth();
+
+            assertEquals(pair[0], field.getHeight(0.5f, 0.5f), 1.0e-6f);
+            assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(1.5f, 0.5f));
+            assertEquals(pair[1], field.getHeight(2.5f, 0.5f), 1.0e-6f);
+            assertEquals(pair[1], field.getHeight(3.5f, 0.5f), 1.0e-6f);
+        }
+    }
+
+    @Test
+    void smoothingLowersHigherRingWithoutFillingPitOrRaisingCells() {
+        var field = new LocalHeightField(1);
+        for (int gx = 0; gx < 3; gx++) {
+            for (int gz = 0; gz < 3; gz++) {
+                field.setColumn(gx, gz, HARD, (gx == 1 && gz == 1) ? 0f : 1f);
+            }
+        }
+        field.smooth();
+
+        for (int gx = 0; gx < 3; gx++) {
+            for (int gz = 0; gz < 3; gz++) {
+                float h = field.getHeight(gx + 0.5f, gz + 0.5f);
+                if (gx == 1 && gz == 1) {
+                    assertEquals(0f, h, 0f);
+                } else {
+                    boolean corner = (gx != 1 && gz != 1);
+                    assertEquals(corner ? 1055f / 1728f : 10f / 27f, h, 1.0e-6f);
+                    assertTrue(h < 1f);
+                }
+            }
+        }
+    }
+
+    @Test
+    void normalMatchesCentralDifferenceOnSlopeAndFallsBackToUpAtBoundary() {
+        var slope = new LocalHeightField(3);
+        for (int gx = 0; gx < 7; gx++) {
+            for (int gz = 0; gz < 7; gz++) {
+                slope.setColumn(gx, gz, HARD, 0.75f * gx - 0.5f * gz + 2f);
+            }
+        }
+        Vector3f expected = new Vector3f(-0.75f, 1f, 0.5f).normalize();
+        Vector3f actual = slope.getNormal(3.5f, 3.5f);
+        assertEquals(expected.x, actual.x, 1.0e-6f);
+        assertEquals(expected.y, actual.y, 1.0e-6f);
+        assertEquals(expected.z, actual.z, 1.0e-6f);
+
+        var cliff = new LocalHeightField(2);
+        for (int gx = 0; gx < 5; gx++) {
+            for (int gz = 0; gz < 5; gz++) {
+                cliff.setColumn(gx, gz, gx == 4 ? NONE : HARD, gx == 4 ? Float.NEGATIVE_INFINITY : 1f);
+            }
+        }
+        assertEquals(1f, cliff.getHeight(3.25f, 2.5f));
+        assertEquals(new Vector3f(0f, 1f, 0f), cliff.getNormal(3.25f, 2.5f));
+    }
+
+    @Test
+    void solveContactMatchesClosedFormOnFlatGroundAndPlanarSlope() {
+        var flat = new LocalHeightField(2);
+        for (int gx = 0; gx < 5; gx++) {
+            for (int gz = 0; gz < 5; gz++) {
+                flat.setColumn(gx, gz, HARD, 4f);
+            }
+        }
+        flat.smooth();
+        Vector3f initial = new Vector3f(2.5f, 4.0f, 2.5f);
+        var penetrating = flat.solveContact(new Vector3f(2.5f, 4.4f, 2.5f), 0.5f, initial);
+        assertEquals(4.0f, penetrating.contact().y, 1.0e-6f);
+        assertEquals(0.1f, penetrating.penetration(), 1.0e-6f);
+        assertEquals(0f, Vector3f.UNIT_Y.distance(penetrating.normal()), 1.0e-6f);
+        assertEquals(-0.3f, flat.solveContact(new Vector3f(2.5f, 4.8f, 2.5f), 0.5f, initial).penetration(), 1.0e-6f);
+
+        var slope = new LocalHeightField(3);
+        for (int gx = 0; gx < 7; gx++) {
+            for (int gz = 0; gz < 7; gz++) {
+                slope.setColumn(gx, gz, HARD, 0.75f * gx - 0.5f * gz + 2f);
+            }
+        }
+        Vector3f n = new Vector3f(-0.75f, 1f, 0.5f).normalize();
+        float radius = 0.5f;
+        float expectedX = 3.5f - n.x * radius;
+        float expectedZ = 3.5f - n.z * radius;
+        float expectedH = 0.75f * (expectedX - 0.5f) - 0.5f * (expectedZ - 0.5f) + 2f;
+        float centerY = expectedH + n.y * radius - 0.05f;
+        float expectedPen = radius - (centerY - expectedH) / n.y;
+
+        var res = slope.solveContact(new Vector3f(3.5f, centerY, 3.5f), radius, new Vector3f(3.5f, 1.0f, 3.5f));
+        assertEquals(expectedX, res.contact().x, 2.0e-5f);
+        assertEquals(expectedH, res.contact().y, 2.0e-5f);
+        assertEquals(expectedZ, res.contact().z, 2.0e-5f);
+        assertEquals(n.x, res.normal().x, 1.0e-6f);
+        assertEquals(n.y, res.normal().y, 1.0e-6f);
+        assertEquals(n.z, res.normal().z, 1.0e-6f);
+        assertEquals(expectedPen, res.penetration(), 2.0e-4f);
+    }
+
+    @Test
+    void solveContactSkipsIterationWithinOneMillimetreAndIteratesBeyond() {
+        var field = StepHeightField.atX3(1f);
+        Vector3f center = new Vector3f(3.4000f, 0.45f, 3.5f);
+
+        var skipped = field.solveContact(center, 0.5f, new Vector3f(3.4009f, 0.45f, 3.5f));
+        assertEquals(3.4009f, skipped.contact().x, 0f);
+        assertEquals(field.getHeight(3.4009f, 3.5f), skipped.contact().y, 1.0e-6f);
+
+        var iterated = field.solveContact(center, 0.5f, new Vector3f(3.4020f, 0.45f, 3.5f));
+        assertTrue(iterated.contact().x > 3.5f);
+        assertEquals(field.getHeight(iterated.contact().x, iterated.contact().z), iterated.contact().y, 1.0e-6f);
+    }
 }

@@ -63,4 +63,48 @@ class ClimbRangeTest {
                 pos -> pos.getY() == 0 ? Double.NaN : pos.getY() + 1, blocks);
         assertEquals(Set.of(new BlockPos(0, -1, 0)), blocks);
     }
+
+    @Test
+    void exactStepHeightIsAllowedAndStrictlyHigherRejectsTheWholeColumn() {
+        java.util.function.ToDoubleFunction<BlockPos> exact = pos -> switch (pos.getY()) {
+            case 0 -> 1.0;
+            case 1 -> 2.0;
+            default -> Double.NaN;
+        };
+        Set<BlockPos> allowed = new HashSet<>();
+        new ClimbRange(1.0f, 1.0f).collect(3, 4, exact, allowed);
+        assertEquals(Set.of(new BlockPos(3, 0, 4), new BlockPos(3, 1, 4)), allowed);
+
+        Set<BlockPos> rejected = new HashSet<>();
+        rejected.add(new BlockPos(9, 9, 9));
+        new ClimbRange(1.0f, Math.nextDown(1.0f)).collect(3, 4, exact, rejected);
+        assertEquals(Set.of(new BlockPos(9, 9, 9)), rejected);
+    }
+
+    @Test
+    void zeroStepHeightAllowsFlatTopOnlyAndSearchMarginBoundaryStopsScan() {
+        assertEquals(-1, ClimbRange.firstBlockY(Math.nextDown(0.1f)));
+        assertEquals(0, ClimbRange.firstBlockY(0.1f));
+
+        Set<BlockPos> flat = new HashSet<>();
+        new ClimbRange(1.0f, 0f).collect(0, 0, pos -> pos.getY() == 0 ? 1.0 : Double.NaN, flat);
+        assertEquals(Set.of(new BlockPos(0, 0, 0)), flat);
+
+        Set<BlockPos> stepped = new HashSet<>();
+        new ClimbRange(1.0f, 0f).collect(0, 0,
+                pos -> pos.getY() == 0 ? 1.0 : pos.getY() == 1 ? 1.5 : Double.NaN, stepped);
+        assertTrue(stepped.isEmpty());
+
+        Set<BlockPos> equalsMargin = new HashSet<>();
+        new ClimbRange(0.5f, 1.25f).collect(0, 0, pos -> pos.getY() == 0 ? 0.4 : Double.NaN, equalsMargin);
+        assertTrue(equalsMargin.isEmpty());
+
+        Set<BlockPos> aboveMargin = new HashSet<>();
+        new ClimbRange(0.5f, 1.25f).collect(0, 0, pos -> switch (pos.getY()) {
+            case 0 -> 0.4001;
+            case 1 -> 1.75;
+            default -> Double.NaN;
+        }, aboveMargin);
+        assertEquals(Set.of(new BlockPos(0, 0, 0), new BlockPos(0, 1, 0)), aboveMargin);
+    }
 }

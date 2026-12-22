@@ -164,7 +164,7 @@ sourceSets {
             exclude(
                 "cn/solarmoon/spark_core/animation/**",
                 "cn/solarmoon/spark_core/particle/**",
-                "cn/solarmoon/spark_core/pack/**"
+                "cn/solarmoon/spark_core/interop/**"
             )
             exclude("cn/solarmoon/spark_core/molang/MolangParserPrecedenceTest.java")
         }

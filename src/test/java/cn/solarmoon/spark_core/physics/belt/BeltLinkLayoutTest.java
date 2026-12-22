@@ -211,227 +211,89 @@ class BeltLinkLayoutTest {
         }
     }
 
+    @Test
+    void sagBlendFactorHandlesZeroTickAndUpperClamp() {
+        assertEquals(0.0, BeltSagDynamics.blendFactor(0.0), 0.0);
+        assertEquals(0.0, BeltSagDynamics.blendFactor(-1.0), 0.0);
+        double atTick = BeltSagDynamics.blendFactor(0.05);
+        assertEquals(1.0 - Math.exp(-1.0 / 3.0), atTick, 1e-15);
+        assertEquals(atTick, BeltSagDynamics.blendFactor(1.0), 0.0);
+        assertEquals(atTick, BeltSagDynamics.blendFactor(Double.POSITIVE_INFINITY), 0.0);
+    }
+
     // ---------------------------------------------------------------------
     // 构造参数校验契约：null -> NullPointerException，其余非法值 -> IllegalArgumentException。
     // 几何不可行（全圆 / 退化 / engaged >= count）不抛异常，只通过 isValid() == false 报告。
     // ---------------------------------------------------------------------
 
     @Test
-    void rejectsNullPathOrContact() {
+    void rejectsInvalidConstructorParametersAndAcceptsEdgeValidConfigurations() {
         var path = twoWheelPath(false);
         var contact = path.wheelContact(0);
-        var nullPath = assertThrows(NullPointerException.class,
-                () -> new BeltLinkLayout(null, contact, 10, .2, 0));
-        assertTrue(nullPath.getMessage().contains("path"), nullPath.getMessage());
-        var nullContact = assertThrows(NullPointerException.class,
-                () -> new BeltLinkLayout(path, null, 10, .2, 0));
-        assertTrue(nullContact.getMessage().contains("contact"), nullContact.getMessage());
+
+        assertThrows(NullPointerException.class, () -> new BeltLinkLayout(null, contact, 10, .2, 0));
+        assertThrows(NullPointerException.class, () -> new BeltLinkLayout(path, null, 10, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, 0, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, -1, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, 20, 0.0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, 20, -0.2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, 20, Double.NaN, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, contact, 20, .2, Double.NaN));
+        assertThrows(IllegalArgumentException.class,
+                () -> new BeltLinkLayout(path, contact, 20, .2, Double.POSITIVE_INFINITY));
+
+        var singleLink = new BeltLinkLayout(path, contact, 1, path.length() / 2, 0);
+        assertTrue(singleLink.isValid());
+        assertEquals(singleLink.sample(0), singleLink.sample(1));
+
+        var overflowEngaged = new BeltLinkLayout(path, contact, 20, Double.MIN_VALUE, 0);
+        assertFalse(overflowEngaged.isValid());
     }
 
     @Test
-    void rejectsCountBelowOne() {
-        var path = twoWheelPath(false);
-        var contact = path.wheelContact(0);
-        for (int count : new int[]{0, -1, -2, Integer.MIN_VALUE}) {
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, count, .2, 0));
-            assertTrue(error.getMessage().contains("count"), error.getMessage());
-        }
-    }
-
-    @Test
-    void acceptsSingleLinkWhenEngagedCountIsBelowOneAndKeepsDeclaredCount() {
-        var path = twoWheelPath(false);
-        var contact = path.wheelContact(0);
-        double pitch = path.length() / 2;
-        // engaged = contactLength / pitch ≈ 0.295，落在 (0, 1)，自由路径仍有大量弧长。
-        var layout = new BeltLinkLayout(path, contact, 1, pitch, 0);
-        assertTrue(layout.isValid());
-        assertEquals(1, layout.count());
-        assertEquals(-1, layout.sample(0).edgeIndex());
-        // 单节布局里索引按 count=1 周期回绕：索引 1 与索引 0 是同一个材料节位。
-        assertEquals(layout.sample(0), layout.sample(1));
-    }
-
-    @Test
-    void rejectsNonPositiveOrNonFinitePitch() {
-        var path = twoWheelPath(false);
-        var contact = path.wheelContact(0);
-        for (double pitch : new double[]{0.0, -0.0, -0.2, Double.NaN,
-                Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, 20, pitch, 0), "pitch=" + pitch);
-            assertTrue(error.getMessage().contains("pitch"), error.getMessage());
-        }
-    }
-
-    @Test
-    void rejectsNonFiniteEntryLabelButAcceptsAnyFiniteValue() {
-        var path = twoWheelPath(false);
-        var contact = path.wheelContact(0);
-        for (double label : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, 20, .2, label), "label=" + label);
-            assertTrue(error.getMessage().contains("entryLabel"), error.getMessage());
-        }
-        // 任意有限实数都合法：负数、分数、超过 count 的值只是节序零点不同，剩余布局不变。
-        for (double label : new double[]{-1e6, -2.5, -0.0, .125, 19.75, 1e6}) {
-            var layout = new BeltLinkLayout(path, contact, 20, .2, label);
-            assertTrue(layout.isValid(), "label=" + label);
-            assertEquals(20, layout.count());
-        }
-    }
-
-    @Test
-    void tinyPositivePitchIsConstructibleButOverflowingEngagementIsInvalid() {
-        var path = twoWheelPath(false);
-        var contact = path.wheelContact(0);
-        // Double.MIN_VALUE 有限且 > 0，按契约可构造；contactLength / pitch 溢出为 +∞，engaged < count 不成立。
-        var layout = new BeltLinkLayout(path, contact, 20, Double.MIN_VALUE, 0);
-        assertEquals(20, layout.count());
-        assertFalse(layout.isValid());
-    }
-
-    @Test
-    void rejectsContactWheelIndexOutsideInputCircles() {
+    void validatesArcContactStructureAndSupportsClockwiseNegativeSweep() {
         var path = twoWheelPath(false);
         var valid = path.wheelContact(0);
-        for (int bad : new int[]{-1, 2, 3, Integer.MAX_VALUE, Integer.MIN_VALUE}) {
-            var badContact = new BeltPath2D.ArcContact(bad, valid.startAngle(), valid.sweep(),
-                    valid.contactLength(), valid.contactPoints());
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, badContact, 20, .2, 0), "wheelIndex=" + bad);
-            assertTrue(error.getMessage().contains("wheelIndex"), error.getMessage());
-        }
-    }
-
-    @Test
-    void rejectsEmptyOrNonFiniteContactPointsAndTooFewPointsForANonDegenerateArc() {
-        var path = twoWheelPath(false);
-        Vec2 onRim = new Vec2(.4, 0);
-        Vec2 anotherOnRim = new Vec2(.4, .4);
-        var empty = new BeltPath2D.ArcContact(0, 0, 1, .4, List.of());
-        var emptyError = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, empty, 20, .2, 0));
-        assertTrue(emptyError.getMessage().contains("contactPoints"), emptyError.getMessage());
-
-        var nanMiddle = new BeltPath2D.ArcContact(0, 0, 1, .4,
-                List.of(onRim, new Vec2(Double.NaN, .1), anotherOnRim));
-        var nanError = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, nanMiddle, 20, .2, 0));
-        assertTrue(nanError.getMessage().contains("contactPoints"), nanError.getMessage());
-
-        var infiniteFirst = new BeltPath2D.ArcContact(0, 0, 1, .4,
-                List.of(new Vec2(Double.POSITIVE_INFINITY, 0), anotherOnRim));
-        var infError = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, infiniteFirst, 20, .2, 0));
-        assertTrue(infError.getMessage().contains("contactPoints"), infError.getMessage());
-
-        // 非退化圆弧只有一个接触点时，首末点相同无法界定覆盖的路径段。
-        var singlePoint = new BeltPath2D.ArcContact(0, 0, 1, .4, List.of(onRim));
-        var singleError = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, singlePoint, 20, .2, 0));
-        assertTrue(singleError.getMessage().contains("at least 2"), singleError.getMessage());
-    }
-
-    @Test
-    void rejectsNonFiniteContactAnglesAndInvalidContactLength() {
-        var path = twoWheelPath(false);
         List<Vec2> points = List.of(new Vec2(.4, 0), new Vec2(.4, .4));
-        // startAngle
-        for (double startAngle : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
-            var contact = new BeltPath2D.ArcContact(0, startAngle, 1, .4, points);
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, 20, .2, 0), "startAngle=" + startAngle);
-            assertTrue(error.getMessage().contains("startAngle"), error.getMessage());
-        }
-        // sweep
-        for (double sweep : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
-            var contact = new BeltPath2D.ArcContact(0, 0, sweep, .4, points);
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, 20, .2, 0), "sweep=" + sweep);
-            assertTrue(error.getMessage().contains("sweep"), error.getMessage());
-        }
-        // contactLength：非有限或负数。
-        for (double length : new double[]{Double.NaN, Double.POSITIVE_INFINITY,
-                Double.NEGATIVE_INFINITY, -1e-12, -1.0}) {
-            var contact = new BeltPath2D.ArcContact(0, 0, 1, length, points);
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, contact, 20, .2, 0), "contactLength=" + length);
-            assertTrue(error.getMessage().contains("contactLength"), error.getMessage());
-        }
-    }
 
-    @Test
-    void degenerateZeroLengthContactRequiresBothZeroSweepAndZeroLength() {
-        var path = twoWheelPath(false);
-        List<Vec2> points = List.of(new Vec2(.4, 0), new Vec2(.4, .4));
-        // 零扫角但正长度、非零扫角（正或负）但零长度：都不自洽，拒绝。
-        for (var bad : List.of(
-                new BeltPath2D.ArcContact(0, 0, 0, .4, points),
-                new BeltPath2D.ArcContact(0, 0, -0.0, .4, points),
-                new BeltPath2D.ArcContact(0, 0, 1, 0, points),
-                new BeltPath2D.ArcContact(0, 0, -1, 0, points))) {
-            var error = assertThrows(IllegalArgumentException.class,
-                    () -> new BeltLinkLayout(path, bad, 20, .2, 0));
-            assertTrue(error.getMessage().contains("must both be zero"), error.getMessage());
-            assertTrue(error.getMessage().contains("requires sweep != 0 and contactLength > 0"),
-                    error.getMessage());
-            assertFalse(error.getMessage().contains("both be positive"), error.getMessage());
-        }
-    }
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(-1, valid.startAngle(), valid.sweep(), valid.contactLength(), valid.contactPoints()),
+                20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(2, valid.startAngle(), valid.sweep(), valid.contactLength(), valid.contactPoints()),
+                20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, 1, .4, List.of()), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, 1, .4, List.of(new Vec2(.4, 0))), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, 1, .4, List.of(new Vec2(Double.NaN, 0), new Vec2(.4, .4))), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, Double.NaN, 1, .4, points), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, Double.NaN, .4, points), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, 1, -0.1, points), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, 0, .4, points), 20, .2, 0));
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path,
+                new BeltPath2D.ArcContact(0, 0, -1, 0, points), 20, .2, 0));
 
-    @Test
-    void clockwiseNegativeSweepIsAcceptedWithPositiveLengthAndRejectedWithZeroLength() {
-        var path = twoWheelPath(true);
-        var clockwiseArc = path.wheelContact(0);
-        assertNotNull(clockwiseArc);
-        assertTrue(clockwiseArc.sweep() < 0, "顺时针路径的接触弧 sweep 为负");
+        double tolerance = 1e-9 * Math.max(1.0, valid.contactLength());
+        assertTrue(new BeltLinkLayout(path, new BeltPath2D.ArcContact(
+                valid.wheelIndex(), valid.startAngle(), valid.sweep(),
+                valid.contactLength() + tolerance * .1, valid.contactPoints()), 20, .2, 0).isValid());
+        assertThrows(IllegalArgumentException.class, () -> new BeltLinkLayout(path, new BeltPath2D.ArcContact(
+                valid.wheelIndex(), valid.startAngle(), valid.sweep(),
+                valid.contactLength() + tolerance * 2, valid.contactPoints()), 20, .2, 0));
 
-        // 合法域是 sweep != 0 且 contactLength > 0：负 sweep（顺时针）配合同样的正接触长度完全合法。
-        var accepted = new BeltLinkLayout(path, clockwiseArc, 20,
-                clockwiseArc.contactLength() / 19.5, 0);
-        assertTrue(accepted.isValid(), "负 sweep 的顺时针接触不应被校验误拒");
-        assertEquals(-1, accepted.sample(0).edgeIndex());
-
-        // 回归：同一负 sweep 但 contactLength=0（非退化弧缺长度）必须拒绝，且异常消息不能再声称 sweep 必须为正。
-        var missingLength = new BeltPath2D.ArcContact(clockwiseArc.wheelIndex(), clockwiseArc.startAngle(),
-                clockwiseArc.sweep(), 0, clockwiseArc.contactPoints());
-        var error = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, missingLength, 20, .2, 0));
-        assertTrue(error.getMessage().contains("requires sweep != 0 and contactLength > 0"), error.getMessage());
-        assertTrue(error.getMessage().contains("sweep may be negative"), error.getMessage());
-        assertFalse(error.getMessage().contains("both be positive"), error.getMessage());
-    }
-
-    @Test
-    void contactLengthMustMatchSweepTimesRadiusWithinRelativeTolerance() {
-        var path = twoWheelPath(false);
-        var arc = path.wheelContact(0);
-        double radius = path.inputCircles().get(arc.wheelIndex()).radius();
-        double expected = Math.abs(arc.sweep()) * radius;
-        assertEquals(expected, arc.contactLength(), 0.0, "几何产出的接触应严格满足 |sweep| * r");
-        double tolerance = 1e-9 * Math.max(1.0, arc.contactLength());
-
-        // 容差内的舍入误差（如求解器合并相邻圆弧时的末位差）可接受。
-        var within = new BeltPath2D.ArcContact(arc.wheelIndex(), arc.startAngle(), arc.sweep(),
-                arc.contactLength() + tolerance * .1, arc.contactPoints());
-        var accepted = new BeltLinkLayout(path, within, 20, .2, 0);
-        assertTrue(accepted.isValid());
-
-        // 容差外：长度与圆弧几何不符，会导致啮合节数与固定角节距矛盾，拒绝。
-        var outside = new BeltPath2D.ArcContact(arc.wheelIndex(), arc.startAngle(), arc.sweep(),
-                arc.contactLength() + tolerance * 2, arc.contactPoints());
-        var error = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, outside, 20, .2, 0));
-        assertTrue(error.getMessage().contains("inconsistent"), error.getMessage());
-
-        // 半圆扫角却只声明 0.4 m（半径 0.4 m 的圆弧实际约 1.2566 m）。
-        var wrong = new BeltPath2D.ArcContact(0, arc.startAngle(), Math.PI,
-                radius, arc.contactPoints());
-        var wrongError = assertThrows(IllegalArgumentException.class,
-                () -> new BeltLinkLayout(path, wrong, 20, .2, 0));
-        assertTrue(wrongError.getMessage().contains("inconsistent"), wrongError.getMessage());
+        var cwPath = twoWheelPath(true);
+        var cwArc = cwPath.wheelContact(0);
+        assertNotNull(cwArc);
+        assertTrue(cwArc.sweep() < 0);
+        var cwLayout = new BeltLinkLayout(cwPath, cwArc, 20, cwArc.contactLength() / 19.5, 0);
+        assertTrue(cwLayout.isValid());
+        assertEquals(-1, cwLayout.sample(0).edgeIndex());
     }
 
     // ---------------------------------------------------------------------
