@@ -470,7 +470,7 @@ object NativeLoader {
      * @param target 磁盘缓存中的目标文件
      */
     private fun extractNativeFile(source: Path, target: Path) {
-        if (Files.exists(target) && Files.size(source) == Files.size(target) &&
+        if (Files.isRegularFile(target) && Files.size(source) == Files.size(target) &&
             Files.getLastModifiedTime(source) <= Files.getLastModifiedTime(target)
         ) return
 
@@ -478,6 +478,11 @@ object NativeLoader {
         val temp = Files.createTempFile(directory, "tmp_", null)
         try {
             Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING)
+            // Windows 上已加载的 DLL 不能被覆盖；若源仅时间戳更新但字节完全一致，直接复用缓存，
+            // 避免无谓的替换失败拖累到弱一档的 native（或令 FMOD 提取失败）。
+            if (Files.isRegularFile(target) && Files.size(target) == Files.size(temp) &&
+                Files.mismatch(temp, target) == -1L
+            ) return
             try {
                 Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
