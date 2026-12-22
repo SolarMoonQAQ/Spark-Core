@@ -113,20 +113,37 @@ public record ClimbRange(float bottomY, float stepHeight) {
      * @param result  接收符合高度范围的连续方块位置的可变集合，不能为 {@code null}
      * @throws NullPointerException 当 {@code topAt} 或 {@code result} 为 {@code null} 时
      */
-    public void collect(int x, int z, ToDoubleFunction<BlockPos> topAt, Set<BlockPos> result) {
-        if (stepHeight < 0f) return;
+    /**
+     * 从支撑面开始检查单列连续方块，返回可攀爬区间的开区间上界 Y。
+     *
+     * <p>返回值与 {@link #firstBlockY(float) firstBlockY(bottomY)} 共同构成连续可爬方块区间
+     * {@code [firstY, endY)}。当 {@code stepHeight < 0}、{@code bottomY} 非有限、首格即无有效地表，
+     * 或列中任一格违反支撑下界／步高上限时，返回 {@code firstY}（空区间）。</p>
+     *
+     * @param x     方块列的世界 X 坐标（方块格整数坐标）
+     * @param z     方块列的世界 Z 坐标（方块格整数坐标）
+     * @param topAt 查询方块列中每个方块顶高的函数，返回世界 Y（米）；无有效地表时返回非有限数
+     * @return 连续可爬方块的开区间上界 Y
+     */
+    public int climbableEndY(int x, int z, ToDoubleFunction<BlockPos> topAt) {
+        int firstY = firstBlockY(bottomY);
+        if (stepHeight < 0f || !Float.isFinite(bottomY)) return firstY;
         float searchY = bottomY - SEARCH_BELOW;
-        BlockPos first = new BlockPos(x, firstBlockY(bottomY), z);
-        BlockPos pos = first;
+        BlockPos pos = new BlockPos(x, firstY, z);
         while (true) {
             double top = topAt.applyAsDouble(pos);
-            if (!Double.isFinite(top)) break;
-            if (top <= searchY || top - bottomY > stepHeight) return;
+            if (!Double.isFinite(top)) return pos.getY();
+            if (top <= searchY || top - bottomY > stepHeight) return firstY;
             pos = pos.above();
         }
+    }
+
+    public void collect(int x, int z, ToDoubleFunction<BlockPos> topAt, Set<BlockPos> result) {
+        int firstY = firstBlockY(bottomY);
+        int endY = climbableEndY(x, z, topAt);
         // 整列通过后再加入，避免超高墙的下半部分单独触发抬升。
-        for (BlockPos block = first; block.getY() < pos.getY(); block = block.above()) {
-            result.add(block);
+        for (int y = firstY; y < endY; y++) {
+            result.add(new BlockPos(x, y, z));
         }
     }
 }

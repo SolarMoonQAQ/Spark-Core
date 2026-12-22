@@ -212,4 +212,62 @@ class LocalHeightFieldTest {
         assertEquals(expectedNormal.y, actualNormal.y, 1.0e-5f);
         assertEquals(expectedNormal.z, actualNormal.z, 1.0e-5f);
     }
+
+    @Test
+    void outOfBoundsAndNonFiniteQueriesReturnNegativeInfinityInsteadOfExtrapolating() {
+        var uninitialized = new LocalHeightField(2);
+        assertEquals(Float.NEGATIVE_INFINITY, uninitialized.getHeight(2.5, 2.5));
+        assertFalse(uninitialized.coversBlock(2, 2, 0));
+
+        var degenerate = new LocalHeightField(0);
+        degenerate.setColumn(0, 0, HARD, 1f);
+        assertEquals(Float.NEGATIVE_INFINITY, degenerate.getHeight(0.5, 0.5));
+
+        var field = new LocalHeightField(1); // size = 3, 有效中心范围 [0.5, 2.5]
+        for (int gx = 0; gx < 3; gx++) {
+            for (int gz = 0; gz < 3; gz++) {
+                field.setColumn(gx, gz, HARD, 2f * gx + gz + 1f);
+            }
+        }
+        // 边界中心点精确有效
+        assertEquals(1f, field.getHeight(0.5, 0.5), 1.0e-6f);
+        assertEquals(7f, field.getHeight(2.5, 2.5), 1.0e-6f);
+
+        // 越出中心包络（包括边缘外侧半格与远处）必须返回 -Infinity，绝不线性外推
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(0.499, 1.5));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(-3.0, 1.5));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(2.501, 1.5));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(8.0, 1.5));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(1.5, 0.499));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(1.5, 2.501));
+
+        // 非有限坐标返回 -Infinity
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(Double.NaN, 1.5));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(1.5, Double.POSITIVE_INFINITY));
+        assertEquals(Float.NEGATIVE_INFINITY, field.getHeight(Double.NEGATIVE_INFINITY, 1.5));
+
+        // solveContact 越界时返回非有限深度，让上层退回真实碰撞
+        var outContact = field.solveContact(new Vector3f(8.0f, 10.0f, 1.5f), 0f, new Vector3f(8.0f, 10.0f, 1.5f));
+        assertFalse(Float.isFinite(outContact.penetration()));
+    }
+
+    @Test
+    void coversBlockRespectsInitializedStateAndMargin() {
+        var field = new LocalHeightField(3); // size = 7
+        assertFalse(field.coversBlock(0, 0, 0));
+
+        field.setOrigin(10, -20); // 覆盖 X:[10, 16], Z:[-20, -14]
+        field.setColumn(0, 0, HARD, 1f);
+
+        assertTrue(field.coversBlock(10, -20, 0));
+        assertTrue(field.coversBlock(16, -14, 0));
+        assertFalse(field.coversBlock(9, -20, 0));
+        assertFalse(field.coversBlock(17, -14, 0));
+
+        // margin = 1 内缩一格：X:[11, 15], Z:[-19, -15]
+        assertFalse(field.coversBlock(10, -17, 1));
+        assertFalse(field.coversBlock(16, -17, 1));
+        assertTrue(field.coversBlock(11, -19, 1));
+        assertTrue(field.coversBlock(15, -15, 1));
+    }
 }

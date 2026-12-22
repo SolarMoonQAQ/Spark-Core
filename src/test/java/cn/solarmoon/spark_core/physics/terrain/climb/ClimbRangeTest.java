@@ -107,4 +107,26 @@ class ClimbRangeTest {
         }, aboveMargin);
         assertEquals(Set.of(new BlockPos(0, 0, 0), new BlockPos(0, 1, 0)), aboveMargin);
     }
+
+    @Test
+    void climbableEndYMatchesCollectIntervalAndRejectsInvalidColumns() {
+        java.util.function.ToDoubleFunction<BlockPos> twoSteps = pos -> switch (pos.getY()) {
+            case 0 -> 1.0;
+            case 1 -> 2.0;
+            default -> Double.NaN;
+        };
+        ClimbRange valid = new ClimbRange(1.0f, 1.0f);
+        assertEquals(0, ClimbRange.firstBlockY(valid.bottomY()));
+        assertEquals(2, valid.climbableEndY(5, -3, twoSteps));
+
+        // 超过步高上限时返回空区间 [firstY, firstY)
+        ClimbRange tooTall = new ClimbRange(1.0f, 0.9f);
+        assertEquals(0, tooTall.climbableEndY(5, -3, twoSteps));
+
+        // 禁用或非有限 bottomY 返回空区间
+        ClimbRange disabled = new ClimbRange(1.0f, -1f);
+        assertEquals(0, disabled.climbableEndY(5, -3, twoSteps));
+        ClimbRange nanBottom = new ClimbRange(Float.NaN, 1.0f);
+        assertEquals(ClimbRange.firstBlockY(Float.NaN), nanBottom.climbableEndY(5, -3, twoSteps));
+    }
 }
