@@ -140,4 +140,28 @@ class PortedModulesRoundTripTest {
         assertEquals(1, decoded.get().initialNode.onEntry.size)
         assertTrue(decoded.get().initialNode.onEntry[0] is DebugOutputAction)
     }
+
+    @Test
+    fun `core shaders use Minecraft 1_20_1 three-argument fog_distance`() {
+        val shaderPaths = listOf(
+            "assets/spark_core/shaders/core/hclip.vsh",
+            "assets/spark_core/shaders/core/static_distort.vsh",
+            "assets/spark_core/shaders/core/distort.vsh"
+        )
+        val fogCallPattern = Regex("""fog_distance\(([^)]*)\)""")
+        for (path in shaderPaths) {
+            val stream = checkNotNull(javaClass.classLoader.getResourceAsStream(path)) {
+                "Missing shader resource: $path"
+            }
+            val source = stream.bufferedReader().use { it.readText() }
+            for (match in fogCallPattern.findAll(source)) {
+                val args = match.groupValues[1].split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                assertEquals(
+                    3,
+                    args.size,
+                    "MC 1.20.1 fog.glsl requires 3-arg fog_distance(mat4, vec3, int), found '${match.value}' in $path"
+                )
+            }
+        }
+    }
 }
