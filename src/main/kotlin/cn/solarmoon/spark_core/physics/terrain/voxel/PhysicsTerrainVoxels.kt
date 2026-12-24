@@ -8,6 +8,7 @@ import io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage
 import io.github.sweetzonzi.voxel_carve.api.VoxelBlockProvider
 import io.github.sweetzonzi.voxel_carve.api.VoxelCarveProfile
 import io.github.sweetzonzi.voxel_carve.api.VoxelCarveResult
+import io.github.sweetzonzi.voxel_carve.api.VoxelFieldCarve
 import io.github.sweetzonzi.voxel_carve.api.VoxelMath
 import io.github.sweetzonzi.voxel_carve.api.VoxelSliceVisitor
 import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
@@ -144,9 +145,7 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         if (effRadius <= 0f) return VoxelCarveResult.EMPTY
 
         val collapseRatio = TerrainVoxelDamage.getCollapseRemainingRatio()
-        val opMeta = VoxelCarveOpMeta.Sphere(
-            center.x, center.y, center.z, qRadius, profile.roughness, profile.seed, profile.packStyleByte()
-        )
+        val opMeta = VoxelCarveOpMeta.Sphere(center, qRadius, profile)
         var affected = 0
         var newlyCarved = 0
         var collapsed = 0
@@ -207,10 +206,7 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         if (!TerrainVoxelDamage.isEnabled()) return VoxelCarveResult.EMPTY
 
         val collapseRatio = TerrainVoxelDamage.getCollapseRemainingRatio()
-        val opMeta = VoxelCarveOpMeta.Cone(
-            start.x, start.y, start.z, end.x, end.y, end.z,
-            startRadius, endRadius, profile.roughness, profile.seed, profile.packStyleByte()
-        )
+        val opMeta = VoxelCarveOpMeta.Cone(start, end, startRadius, endRadius, profile)
         var affected = 0
         var newlyCarved = 0
         var collapsed = 0
@@ -227,6 +223,68 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
                 newlyCarved += -outcome
                 collapsed++
             }
+        }
+        return if (affected == 0) VoxelCarveResult.EMPTY else VoxelCarveResult(affected, newlyCarved, collapsed)
+    }
+
+    /**
+     * 在物理线程预测性应用跨方块共享角点有符号场 [field]，并在服务端维度下通过
+     * [VoxelCarveCollector.enqueueField] 无锁回传给主线程合入。
+     *
+     * 物理侧逐目标块合并进 `pendingPhysicsHoles` 以供本步后续射线立即 Read-Your-Own-Writes 可见，
+     * 并在触发崩塌阈值时调用 `section.markRemoved(pos)`；主线程合入时按权威世界状态重算并执行统一悬空剪枝与客户端原语广播。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param field   已量化的不可变共享角点场
+     * @param profile 几何切面、毛刺与焦黑/红热视觉轮廓
+     * @return 本次预测性挖掘的聚合统计结果
+     */
+    fun carveField(field: VoxelFieldCarve, profile: VoxelCarveProfile): VoxelCarveResult {
+        if (!TerrainVoxelDamage.isEnabled() || field.targets().isEmpty()) return VoxelCarveResult.EMPTY
+
+        val collapseRatio = TerrainVoxelDamage.getCollapseRemainingRatio()
+        var affected = 0
+        var newlyCarved = 0
+        var collapsed = 0
+
+        for (pos in field.targets()) {
+            val section = physicsLevel.terrainManager.getSectionForBlockPos(pos) ?: continue
+            val snap = section.getBlockSnapshot(pos) ?: continue
+            val state = snap.state
+            if (!VoxelMath.isBlockStateCarvableStateless(state)) continue
+
+            val localIdx = SectionSnapshot.getIndexFromRelativePos(pos.x and 15, pos.y and 15, pos.z and 15)
+            val solidMask = VoxelMath.getOriginalSolidMask(state)
+            val solidCount = VoxelMath.getOriginalSolidCount(state)
+            if (solidCount <= 0) continue
+
+            val delta = VoxelMath.computeFieldDelta(
+                pos, solidMask,
+                section.getSyncedMainMask(localIdx),
+                section.getPendingPhysicsMask(localIdx),
+                field, profile
+            ) ?: continue
+
+            val carved = section.mergePendingPhysicsCarve(localIdx, delta, solidMask)
+            if (carved <= 0) continue
+            affected++
+            newlyCarved += carved
+
+            val remaining = VoxelMath.countRemainingSolid(
+                solidMask,
+                section.getSyncedMainMask(localIdx),
+                section.getPendingPhysicsMask(localIdx)
+            )
+            if (remaining == 0 || remaining.toFloat() / solidCount.toFloat() <= collapseRatio) {
+                section.markRemoved(pos)
+                collapsed++
+            }
+        }
+
+        val mcLevel = physicsLevel.mcLevel
+        if (mcLevel is ServerLevel && (affected > 0 || !field.assumeEmpty().isEmpty())) {
+            VoxelCarveCollector.enqueueField(mcLevel, field, profile)
         }
         return if (affected == 0) VoxelCarveResult.EMPTY else VoxelCarveResult(affected, newlyCarved, collapsed)
     }
