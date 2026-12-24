@@ -14,7 +14,8 @@ object VoxelDamageSettings {
         val dropItemsOnCollapse: Boolean = false,
         val recoveryDelayTicks: Int = 0,
         val maxDamagedBlocksPerChunk: Int = 512,
-        val clientRebuildIntervalTicks: Int = 2
+        val clientRebuildIntervalTicks: Int = 2,
+        val halfVoxelCollisionThreshold: Float = 0.20f
     )
 
     @Volatile
@@ -33,7 +34,8 @@ object VoxelDamageSettings {
             dropItemsOnCollapse = SparkCoreConfig.TERRAIN_VOXEL_DROP_ON_COLLAPSE.get(),
             recoveryDelayTicks = SparkCoreConfig.TERRAIN_VOXEL_RECOVERY_TICKS.get(),
             maxDamagedBlocksPerChunk = SparkCoreConfig.TERRAIN_VOXEL_MAX_BLOCKS_PER_CHUNK.get(),
-            clientRebuildIntervalTicks = SparkCoreConfig.TERRAIN_VOXEL_CLIENT_REBUILD_INTERVAL.get()
+            clientRebuildIntervalTicks = SparkCoreConfig.TERRAIN_VOXEL_CLIENT_REBUILD_INTERVAL.get(),
+            halfVoxelCollisionThreshold = SparkCoreConfig.TERRAIN_VOXEL_HALF_COLLISION_THRESHOLD.get().toFloat()
         )
     }
 
@@ -43,4 +45,5 @@ object VoxelDamageSettings {
     fun recoveryDelayTicks(): Int = current().recoveryDelayTicks
     fun maxDamagedBlocksPerChunk(): Int = current().maxDamagedBlocksPerChunk
     fun clientRebuildIntervalTicks(): Int = current().clientRebuildIntervalTicks
+    fun halfVoxelCollisionThreshold(): Float = current().halfVoxelCollisionThreshold
 }

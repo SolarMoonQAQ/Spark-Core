@@ -21,6 +21,7 @@
     "extension.MappedRegistryMixin",
     "terrain.AbstractArrowVoxelHoleMixin",
     "terrain.BlockGetterVoxelClipMixin",
+    "terrain.BlockStateBaseVoxelCollisionMixin",
     "terrain.ClipContextAccessor",
     "terrain.ServerLevelMixin"
   ],

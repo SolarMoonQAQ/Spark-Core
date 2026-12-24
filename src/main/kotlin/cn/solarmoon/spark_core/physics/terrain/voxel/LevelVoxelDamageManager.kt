@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.api.terrain.VoxelSliceVisitor
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
 import cn.solarmoon.spark_core.physics.terrain.SectionSnapshot
 import cn.solarmoon.spark_core.registry.common.SparkAttachments
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
@@ -19,7 +20,6 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.RenderShape
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunk
-import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.phys.Vec3
 import net.neoforged.neoforge.network.PacketDistributor
 import java.util.Collections
@@ -66,6 +66,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         fun onBlockStateChanged(level: ServerLevel, pos: BlockPos, oldState: BlockState, newState: BlockState) {
             if (oldState == newState) return
             val mgr = MANAGERS[level] ?: return
+            // 世界生成工作线程（WorldGenRegion.setBlock）不得回派主线程查区块，避免与 Preparing spawn area 发生 ABBA 死锁；
+            // 且处于生成阶段的区块不可能存在微体素损伤，无损维度亦可 O(1) 短路。
+            if (!mgr.hasAnyDamagedBlocks() || !level.server.isSameThread) return
             mgr.clearBlock(pos)
         }
 
@@ -98,11 +101,13 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         }
     }
 
-    /** 客户端查询桥接接口（供 `TerrainVoxelDamage` 与 `VoxelBlockClipper` 在客户端只读查询时使用）。 */
+    /** 客户端查询桥接接口（供 `TerrainVoxelDamage`、`VoxelBlockClipper` 与 `VoxelHalfCollision` 在客户端只读查询时使用）。 */
     interface ClientVoxelQueryBridge {
         fun hasAnyDamage(level: Level): Boolean
         fun hasDamage(level: Level, pos: BlockPos): Boolean
         fun getHoleMask(level: Level, bx: Int, by: Int, bz: Int): LongArray?
+        fun getEffectiveHalfMask(level: Level, bx: Int, by: Int, bz: Int): Int
+        fun buildSectionCollisionHalfMasks(sectionPos: SectionPos): Int2IntOpenHashMap?
     }
 
     /** 物理线程 → 主线程的待合入挖掘队列（无锁并发队列）。 */
@@ -110,6 +115,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
 
     /** 本 tick 发生变动、需要在下次 `PhysicsLevel.requestStep()` 同步给物理地形的 Section 集合。 */
     private val dirtySectionsForPhysics = LongOpenHashSet()
+
+    /** 本 tick 中 `2×2×2` 半格碰撞掩码发生实际变化、需要重建 Bullet 地形刚体的 Section 集合。 */
+    private val dirtySectionsForBulletCollision = LongOpenHashSet()
 
     /** 本 tick 发生变动、需要发给客户端的回退位图集合（仅用于无原语元数据的路径）。 */
     private val dirtyBlocksForClient = Long2ObjectOpenHashMap<LongOpenHashSet>()
@@ -120,7 +128,8 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
     /** 记录存在恢复倒计时的区块（仅在 `recoveryDelayTicks > 0` 时使用）。 */
     private val activeRecoveryChunks = HashSet<LevelChunk>()
 
-    /** 当前维度已加载区块中的受损方块总数（供 `VoxelBlockClipper` O(1) 短路）。 */
+    /** 当前维度已加载区块中的受损方块总数（供 `VoxelBlockClipper` 与跨线程事件入口 O(1) 短路）。 */
+    @Volatile
     private var totalDamagedBlocks: Int = 0
 
     fun hasAnyDamagedBlocks(): Boolean = totalDamagedBlocks > 0
@@ -146,6 +155,11 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         val chunk = getLoadedChunk(pos.x shr 4, pos.z shr 4) ?: return null
         if (!chunk.hasData(SparkAttachments.CHUNK_VOXEL_DAMAGE.get())) return null
         return chunk.getData(SparkAttachments.CHUNK_VOXEL_DAMAGE.get()).entries.get(pos.asLong())
+    }
+
+    fun getEffectiveHalfMask(pos: BlockPos): Int {
+        val dmg = getDamage(pos) ?: return VoxelHalfCollision.UNCHANGED
+        return dmg.effectiveHalfMask
     }
 
     fun getRemainingSolidRatio(pos: BlockPos): Float {
@@ -392,14 +406,20 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
 
     /** 清除某方块的微体素损伤（方块被替换/破坏时自动调用）。 */
     fun clearBlock(pos: BlockPos) {
+        if (!hasAnyDamagedBlocks()) return
         val chunk = getLoadedChunk(pos.x shr 4, pos.z shr 4) ?: return
         val attachmentType = SparkAttachments.CHUNK_VOXEL_DAMAGE.get()
         if (!chunk.hasData(attachmentType)) return
         val chunkDamage = chunk.getData(attachmentType)
-        if (chunkDamage.entries.remove(pos.asLong()) != null) {
+        val removed = chunkDamage.entries.remove(pos.asLong())
+        if (removed != null) {
             totalDamagedBlocks = (totalDamagedBlocks - 1).coerceAtLeast(0)
             chunk.setUnsaved(true)
-            markDirtySectionForPhysics(SectionPos.asLong(pos))
+            val secLong = SectionPos.asLong(pos)
+            markDirtySectionForPhysics(secLong)
+            if (removed.effectiveHalfMask >= 0) {
+                dirtySectionsForBulletCollision.add(secLong)
+            }
             enqueueClientClear(pos)
             if (chunkDamage.entries.isEmpty()) {
                 activeRecoveryChunks.remove(chunk)
@@ -488,6 +508,45 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
             consumer(it.nextLong())
         }
         dirtySectionsForPhysics.clear()
+    }
+
+    /** 排空本 tick 中 `2×2×2` 半格碰撞发生实际变化的 Section（供 Bullet 地形按需异步重建）。 */
+    fun drainDirtySectionsForBulletCollision(consumer: (Long) -> Unit) {
+        if (dirtySectionsForBulletCollision.isEmpty()) return
+        val it = dirtySectionsForBulletCollision.iterator()
+        while (it.hasNext()) {
+            consumer(it.nextLong())
+        }
+        dirtySectionsForBulletCollision.clear()
+    }
+
+    /** 捕获目标 Section 当前所有已变形受损块的 `localIdx -> effectiveHalfMask` 供后台 `BlockMerger` 无锁读取。 */
+    fun buildSectionCollisionHalfMasks(section: PhysicsChunkSection): Int2IntOpenHashMap? {
+        if (VoxelDamageSettings.halfVoxelCollisionThreshold() <= 0f) return null
+        val chunk = section.chunk
+        val attachmentType = SparkAttachments.CHUNK_VOXEL_DAMAGE.get()
+        if (!chunk.hasData(attachmentType)) return null
+        val chunkDamage = chunk.getData(attachmentType)
+        if (chunkDamage.entries.isEmpty()) return null
+        val targetSectionY = section.sectionPos.y()
+        var map: Int2IntOpenHashMap? = null
+        val it = chunkDamage.entries.long2ObjectEntrySet().fastIterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            val halfMask = entry.value.effectiveHalfMask
+            if (halfMask < 0) continue
+            val posLong = entry.longKey
+            val by = BlockPos.getY(posLong)
+            if ((by shr 4) != targetSectionY) continue
+            val localIdx = SectionSnapshot.getIndexFromRelativePos(
+                BlockPos.getX(posLong) and 15,
+                by and 15,
+                BlockPos.getZ(posLong) and 15
+            )
+            if (map == null) map = Int2IntOpenHashMap()
+            map.put(localIdx, halfMask)
+        }
+        return map
     }
 
     /** 将区块内属于指定 `sectionPos` 的全部权威空洞掩码填充到目标 `PhysicsChunkSection`。 */
@@ -625,7 +684,8 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         val chunkDamage = chunk.getData(attachmentType)
         if (chunkDamage.entries.isEmpty()) return
 
-        // 校准反序列化后的 carvedSolidCount
+        // 校准反序列化后的 carvedSolidCount 与 2×2×2 半格碰撞掩码
+        val halfThreshold = VoxelDamageSettings.halfVoxelCollisionThreshold()
         val it = chunkDamage.entries.long2ObjectEntrySet().fastIterator()
         while (it.hasNext()) {
             val entry = it.next()
@@ -635,7 +695,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
                 it.remove()
                 continue
             }
-            entry.value.recomputeCarvedSolidCount(VoxelSolidMaskCache.getMask(state))
+            val solidEntry = VoxelSolidMaskCache.get(state)
+            entry.value.recomputeCarvedSolidCount(solidEntry.mask)
+            entry.value.updateEffectiveHalfMask(solidEntry, halfThreshold)
         }
         totalDamagedBlocks += chunkDamage.entries.size
 
@@ -686,9 +748,14 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
                 val recoverAt = entry.value.recoverAtGameTime
                 if (recoverAt > 0L && recoverAt <= now) {
                     val pos = BlockPos.of(entry.longKey)
+                    val hadCollisionChange = entry.value.effectiveHalfMask >= 0
                     it.remove()
                     totalDamagedBlocks = (totalDamagedBlocks - 1).coerceAtLeast(0)
-                    markDirtySectionForPhysics(SectionPos.asLong(pos))
+                    val secLong = SectionPos.asLong(pos)
+                    markDirtySectionForPhysics(secLong)
+                    if (hadCollisionChange) {
+                        dirtySectionsForBulletCollision.add(secLong)
+                    }
                     enqueueClientClear(pos)
                     changed = true
                 }
@@ -802,6 +869,10 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         if (settings.recoveryDelayTicks > 0) {
             blockDamage.recoverAtGameTime = level.gameTime + settings.recoveryDelayTicks
             activeRecoveryChunks.add(chunk)
+        }
+
+        if (blockDamage.updateEffectiveHalfMask(solidEntry, settings.halfVoxelCollisionThreshold)) {
+            dirtySectionsForBulletCollision.add(SectionPos.asLong(pos))
         }
 
         chunk.setUnsaved(true)
@@ -932,7 +1003,8 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
     }
 
     internal fun getLoadedChunk(chunkX: Int, chunkZ: Int): LevelChunk? {
-        return level.chunkSource.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false) as? LevelChunk
+        // 必须使用非阻塞 getChunkNow：绝不跨线程回派主线程或进入 managedBlock，避免世界生成线程 ABBA 死锁。
+        return level.chunkSource.getChunkNow(chunkX, chunkZ)
     }
 
     internal fun getBlockStateFast(chunk: LevelChunk, bx: Int, by: Int, bz: Int): BlockState? {

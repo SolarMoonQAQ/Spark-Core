@@ -375,17 +375,17 @@ abstract class PhysicsLevel(
         // 统一更新地形
         terrainManager.processPendingBuildRequests() // ★ API 预约请求先消费（确保物理线程 IDLE 时构建）
         terrainManager.updateWeatherSlipIfNeeded()
-        terrainManager.updateDirtySections()
-        terrainManager.updateBuild(buildBoxes)
-        terrainManager.updateActivation(activationBoxes)
-        // 清理过期的预约调度（投射物区块加载释放）
-        terrainManager.updateScheduledChunks()
-        // 推送本 tick 所有脏块的微体素空洞快照到物理地形，并清空上一帧物理预测累积（不重建 Bullet 地形）
+        // 推送本 tick 所有脏块的微体素空洞快照到物理地形，并把半格碰撞实际变化的 Section 并入脏重建队列
         if (serverLevel != null) {
             LevelVoxelDamageManager.getOrNull(serverLevel)?.let {
                 terrainManager.syncVoxelDamageToPhysics(it)
             }
         }
+        terrainManager.updateDirtySections()
+        terrainManager.updateBuild(buildBoxes)
+        terrainManager.updateActivation(activationBoxes)
+        // 清理过期的预约调度（投射物区块加载释放）
+        terrainManager.updateScheduledChunks()
 
         if (singleThreadMode) {
             // ★ 单线程模式：直接同步执行 stepPhysics，跳过协程路径

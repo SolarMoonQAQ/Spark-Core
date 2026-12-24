@@ -16,6 +16,7 @@ import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import kotlinx.coroutines.*
 import net.minecraft.core.BlockPos
@@ -77,6 +78,12 @@ class PhysicsChunkSection(
      * 物理线程独占写入；下一次 `PhysicsLevel.requestStep()` 排空合入主线程后，由主线程在空闲窗口清空。
      */
     private var pendingPhysicsHoles: Int2ObjectOpenHashMap<LongArray>? = null
+
+    /**
+     * 主线程与 [snapshotForBuild] 同相位捕获的 2×2×2 半格碰撞覆写表（供后台 `buildCollisionShape` 无锁只读）。
+     */
+    @Volatile
+    private var collisionHalfMasksForBuild: Int2IntOpenHashMap? = null
     @Volatile
     private var lastSlipEpoch: Int = Int.MIN_VALUE
     @Volatile
@@ -150,7 +157,7 @@ class PhysicsChunkSection(
         }
 
         val shapeManager = physicsLevel.blockShapeManager
-        val mergeResult = blockMerger.mergeSection(snapshot)
+        val mergeResult = blockMerger.mergeSection(snapshot, collisionHalfMasksForBuild)
         val estimatedChildren = (mergeResult.mergedBoxes.size + mergeResult.complexBlocks.size).coerceAtLeast(1)
         val compoundShape = CompoundCollisionShape(estimatedChildren)
         var hasCollision = false
@@ -213,10 +220,20 @@ class PhysicsChunkSection(
         if (snapshotForBuild == null) {
             snapshotForBuild = SectionSnapshot.snapshotFromChunk(physicsLevel.mcLevel, chunk, sectionPos)
             publishFluidIndex()
+            captureCollisionHalfMasks()
             val serverLevel = physicsLevel.mcLevel as? ServerLevel
             if (serverLevel != null) {
                 LevelVoxelDamageManager.get(serverLevel).populateSectionMainHoles(this)
             }
+        }
+    }
+
+    private fun captureCollisionHalfMasks() {
+        val serverLevel = physicsLevel.mcLevel as? ServerLevel
+        collisionHalfMasksForBuild = if (serverLevel != null) {
+            LevelVoxelDamageManager.getOrNull(serverLevel)?.buildSectionCollisionHalfMasks(this)
+        } else {
+            LevelVoxelDamageManager.clientQueryBridge?.buildSectionCollisionHalfMasks(sectionPos)
         }
     }
 
@@ -276,6 +293,7 @@ class PhysicsChunkSection(
         snapshotForBuild = snapshot
         // 流体索引在此同步发布（主线程 volatile 写），与后续刚体构建成功与否无关
         publishFluidIndex()
+        captureCollisionHalfMasks()
 
         // 流体-only / 纯空气快路径：无固体 ⇒ 不需要 4096 格 getCollisionShape + 全量 BlockMerger + 快照克隆。
         // 流水每 tick 都会走 onBlockStateChange → startAsyncUpdate，而固体部分一个格子都没变，
@@ -502,6 +520,7 @@ class PhysicsChunkSection(
         fluidIndexRef = null
         syncedMainHoles = null
         pendingPhysicsHoles = null
+        collisionHalfMasksForBuild = null
         lastSlipEpoch = Int.MIN_VALUE
     }
 

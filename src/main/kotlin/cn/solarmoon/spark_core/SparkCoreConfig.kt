@@ -64,6 +64,10 @@ object SparkCoreConfig {
     @JvmStatic
     val TERRAIN_VOXEL_CLIENT_REBUILD_INTERVAL: ModConfigSpec.IntValue
 
+    /** 2×2×2 半格降采样碰撞的象限清空阈值；0 表示禁用碰撞变形，保持原版整块碰撞 */
+    @JvmStatic
+    val TERRAIN_VOXEL_HALF_COLLISION_THRESHOLD: ModConfigSpec.DoubleValue
+
     init {
         val builder = ModConfigSpec.Builder()
 
@@ -143,6 +147,13 @@ object SparkCoreConfig {
                 "Minimum ticks between client chunk section rebuilds for voxel damage (default: 2)."
             )
             .defineInRange("clientRebuildIntervalTicks", 2, 1, 20)
+
+        TERRAIN_VOXEL_HALF_COLLISION_THRESHOLD = builder
+            .comment(
+                "2×2×2 半格降采样碰撞的象限剩余比例阈值（默认 0.20；0.0 表示禁用碰撞变形）",
+                "Remaining solid ratio threshold per 0.5m octant for 2x2x2 collision reshaping (default: 0.20; 0.0 disables)."
+            )
+            .defineInRange("halfVoxelCollisionThreshold", 0.20, 0.0, 0.90)
 
         builder.pop()
 

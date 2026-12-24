@@ -862,8 +862,10 @@ class PhysicsChunkManager(
     }
 
     /**
-     * 主线程空闲窗口调用：仅将本 tick 发生微体素变动的脏 Section 掩码推送到对应 [PhysicsChunkSection]，
-     * 并清空其上一帧的物理线程预测掩码。不触发 Bullet 地形重建。
+     * 主线程空闲窗口调用：
+     * 1. 将本 tick 发生微体素变动的脏 Section 掩码推送到对应 [PhysicsChunkSection]，清空上一帧物理预测掩码；
+     * 2. 仅当某些 Section 的 `2×2×2` 半格碰撞掩码发生实际变化时，将其并入 [dirtySections] 交由随后
+     *    `updateDirtySections()` 触发 Bullet 地形异步重建（细弹孔不触及半格变化时零重建）。
      */
     fun syncVoxelDamageToPhysics(voxelManager: LevelVoxelDamageManager) {
         voxelManager.drainDirtySectionsForPhysics { sectionPosLong ->
@@ -872,6 +874,9 @@ class PhysicsChunkManager(
             val sz = SectionPos.z(sectionPosLong)
             val physicsSection = getSectionByCoords(sx, sz, sy) ?: return@drainDirtySectionsForPhysics
             voxelManager.populateSectionMainHoles(physicsSection)
+        }
+        voxelManager.drainDirtySectionsForBulletCollision { sectionPosLong ->
+            dirtySections.add(SectionPos.of(sectionPosLong))
         }
     }
 

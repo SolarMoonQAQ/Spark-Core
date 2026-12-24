@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.physics.terrain
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.math.Vector3f
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import net.minecraft.world.level.block.state.BlockState
 
 /**
@@ -108,10 +109,17 @@ class BlockMerger private constructor(
 
     /**
      * 从 [SectionSnapshot] 执行整节三通道合并。
+     *
+     * @param halfMaskOverrides 可选的微体素降采样半格掩码覆写表（key = `localIndex`，value = `0..255`；
+     *                          `0` 表示该受损方块 8 个 0.5m 象限均已被掏空，直接跳过碰撞生成）。
      */
-    fun mergeSection(snapshot: SectionSnapshot): SectionMergeResult {
+    @JvmOverloads
+    fun mergeSection(
+        snapshot: SectionSnapshot,
+        halfMaskOverrides: Int2IntOpenHashMap? = null
+    ): SectionMergeResult {
         val blocks = snapshot.blockSnapshots
-        return mergeSection { x, y, z ->
+        return mergeSection(halfMaskOverrides) { x, y, z ->
             blocks[x + (y shl 4) + (z shl 8)]?.state
         }
     }
@@ -119,7 +127,10 @@ class BlockMerger private constructor(
     /**
      * 对 `16×16×16` 区块 section 执行三通道合并（完整方块 + 半格对齐方块 + 复杂方块分流）。
      */
-    fun mergeSection(stateAt: (x: Int, y: Int, z: Int) -> BlockState?): SectionMergeResult {
+    fun mergeSection(
+        halfMaskOverrides: Int2IntOpenHashMap? = null,
+        stateAt: (x: Int, y: Int, z: Int) -> BlockState?
+    ): SectionMergeResult {
         val shapeManager = shapeManagerProvider()
         val mergedBoxes = ArrayList<MergedBox>()
         val complexBlocks = ArrayList<ComplexBlockEntry>()
@@ -145,7 +156,14 @@ class BlockMerger private constructor(
 
                 for (x in 0 until 16) {
                     val state = stateAt(x, y, z) ?: continue
-                    val mask = shapeManager.getHalfVoxelMask(state)
+                    val localIdx = x + (y shl 4) + (z shl 8)
+                    val mask = if (halfMaskOverrides != null && halfMaskOverrides.containsKey(localIdx)) {
+                        val overridden = halfMaskOverrides.get(localIdx)
+                        if (overridden == 0) continue
+                        overridden
+                    } else {
+                        shapeManager.getHalfVoxelMask(state)
+                    }
                     when (mask) {
                         BlockShapeManager.HALF_VOXEL_FULL -> {
                             fullGrid[fullRowBase or x] = true
