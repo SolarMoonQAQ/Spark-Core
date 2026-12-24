@@ -224,6 +224,10 @@ repositories {
         url = uri("https://maven.blamejared.com/")
     }
     maven {
+        name = "Sighs Maven"
+        url = uri("https://maven.sighs.cc/repository/maven-releases/")
+    }
+    maven {
         url = uri("https://maven.neoforged.net/releases")
     }
 }
@@ -231,6 +235,8 @@ repositories {
 dependencies {
     implementation("thedarkcolour:kotlinforforge:${project.property("kotlinforforge_version")}")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0")
+    modImplementation("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
+    jarJar("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
 
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
 

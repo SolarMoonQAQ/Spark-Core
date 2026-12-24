@@ -7,8 +7,8 @@ import cn.solarmoon.spark_core.physics.body.addPhysicsBody
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.body.removePhysicsBody
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
-import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
-import cn.solarmoon.spark_core.physics.terrain.voxel.VoxelBitMath
+import io.github.sweetzonzi.voxel_carve.api.VoxelMath
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
 import cn.solarmoon.spark_core.util.BlockCollisionUtil
 import cn.solarmoon.spark_core.util.PPhase
 import com.jme3.bullet.collision.PhysicsCollisionObject
@@ -223,18 +223,13 @@ class PhysicsChunkSection(
             captureCollisionHalfMasks()
             val serverLevel = physicsLevel.mcLevel as? ServerLevel
             if (serverLevel != null) {
-                LevelVoxelDamageManager.get(serverLevel).populateSectionMainHoles(this)
+                replaceSyncedMainHoles(VoxelCarveCollector.copySectionHoleMasks(serverLevel, sectionPos))
             }
         }
     }
 
     private fun captureCollisionHalfMasks() {
-        val serverLevel = physicsLevel.mcLevel as? ServerLevel
-        collisionHalfMasksForBuild = if (serverLevel != null) {
-            LevelVoxelDamageManager.getOrNull(serverLevel)?.buildSectionCollisionHalfMasks(this)
-        } else {
-            LevelVoxelDamageManager.clientQueryBridge?.buildSectionCollisionHalfMasks(sectionPos)
-        }
+        collisionHalfMasksForBuild = VoxelCarveCollector.copySectionCollisionHalfMasks(physicsLevel.mcLevel, sectionPos)
     }
 
     /**
@@ -567,7 +562,7 @@ class PhysicsChunkSection(
         var pendingMap = pendingPhysicsHoles
         var pendingMask = pendingMap?.get(blockLocalIndex)
         var newlyCarved = 0
-        for (w in 0 until VoxelBitMath.WORD_COUNT) {
+        for (w in 0 until VoxelMath.WORD_COUNT) {
             val effective = deltaMask[w] and originalSolid[w]
             if (effective == 0L) continue
             val existing = (mainMask?.get(w) ?: 0L) or (pendingMask?.get(w) ?: 0L)
@@ -578,7 +573,7 @@ class PhysicsChunkSection(
                     pendingPhysicsHoles = pendingMap
                 }
                 if (pendingMask == null) {
-                    pendingMask = LongArray(VoxelBitMath.WORD_COUNT)
+                    pendingMask = LongArray(VoxelMath.WORD_COUNT)
                     pendingMap.put(blockLocalIndex, pendingMask)
                 }
                 pendingMask[w] = pendingMask[w] or added

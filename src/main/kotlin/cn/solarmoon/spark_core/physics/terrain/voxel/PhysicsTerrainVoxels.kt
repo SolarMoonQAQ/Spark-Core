@@ -1,62 +1,160 @@
 package cn.solarmoon.spark_core.physics.terrain.voxel
 
-import cn.solarmoon.spark_core.api.terrain.VoxelCarveProfile
-import cn.solarmoon.spark_core.api.terrain.VoxelCarveResult
-import cn.solarmoon.spark_core.api.terrain.VoxelSliceVisitor
+import cn.solarmoon.spark_core.api.SparkLevel
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
 import cn.solarmoon.spark_core.physics.terrain.SectionSnapshot
+import io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage
+import io.github.sweetzonzi.voxel_carve.api.VoxelBlockProvider
+import io.github.sweetzonzi.voxel_carve.api.VoxelCarveProfile
+import io.github.sweetzonzi.voxel_carve.api.VoxelCarveResult
+import io.github.sweetzonzi.voxel_carve.api.VoxelMath
+import io.github.sweetzonzi.voxel_carve.api.VoxelSliceVisitor
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveOpMeta
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelDamageListener
 import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.Vec3
 
 /**
- * 物理线程专用的地形微体素读写入口（挂在 [PhysicsLevel] 上，供投射物等物理线程逻辑使用）。
+ * Spark-Core Bullet 物理线程专用的地形 `16×16×16` 微体素读写桥接（委托给独立纯 Java 库 `VoxelCarve`）。
  *
- * - 读取时自动合并 `PhysicsChunkSection.syncedMainHoles | pendingPhysicsHoles`（零分配、无锁）；
- * - 挖掘时支持无缝跨越方块与 Section 边界，立即写入 `pendingPhysicsHoles` 供同帧后续射线感知，
- *   并在触及全局崩塌阈值时顺手调用 `section.markRemoved(pos)`；
- * - 同时将 [PendingBlockCarve] 入队给主线程 [LevelVoxelDamageManager]，在下一 tick 空闲窗口合入权威表。
+ * 每个物理维度实例（[PhysicsLevel]）持有一个独立的 [PhysicsTerrainVoxels]，负责在不触碰主线程 `Level` 的前提下
+ * 完成物理线程内的高频微体素射线采样与预测性雕刻：
+ * - **零锁读己所写（Read-Your-Own-Writes）**：读取时直接合并 `PhysicsChunkSection.syncedMainHoles | pendingPhysicsHoles`；
+ * - **预测性雕刻与崩塌对齐**：挖掘时使用 [VoxelMath] 纯函数计算单方块 `deltaMask`，立即写入 `pendingPhysicsHoles`，
+ *   当剩余实心占比 `<= TerrainVoxelDamage.getCollapseRemainingRatio()` 时同步调用 `section.markRemoved(pos)`；
+ * - **跨线程主线程回写**：通过 [VoxelCarveCollector.enqueueBlockDelta] 无锁投递预计算掩码及 [VoxelCarveOpMeta]，
+ *   在物理同步窗口（物理线程 IDLE 间隙）由主线程零重算合入并下发轻量客户端原语包；
+ * - **脏 Section 订阅**：通过 [registerVoxelDamageListener] 注册全局 [VoxelDamageListener]，接收主线程空洞变化
+ *   与双端 `2×2×2` 半格碰撞变化的 Section 脏通知。
+ *
+ * ### 线程安全契约
+ * - [registerVoxelDamageListener]：任意线程安全（幂等初始化）；
+ * - 其余全部实例方法（[hasDamage]、[walkSolidSlices]、[carveSphere]、[carveTunnel]、[carveCone]）：
+ *   **仅限对应 [physicsLevel] 的单一物理步进线程**调用，严禁跨线程并发调用同一实例。
+ *
+ * ### 使用示例（物理线程弹道求解）
+ * ```kotlin
+ * val voxels = physicsLevel.terrainVoxels
+ * voxels.walkSolidSlices(rayStart, rayEnd, probeRadius = 0.04f) { slice ->
+ *     val thicknessMeters = slice.thickness()
+ *     consumePenetration(thicknessMeters, slice.solidFillRatio())
+ * }
+ * val profile = VoxelCarveProfile.rough(0.35f, seed).withScorch(0.4f)
+ * val result = voxels.carveCone(entryPos, exitPos, 0.08f, 0.16f, profile)
+ * ```
+ *
+ * @property physicsLevel 所属物理维度实例
  */
 class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
+
+    companion object {
+        @Volatile
+        private var listenerRegistered = false
+
+        /**
+         * 向 `VoxelCarve` 注册全局 [VoxelDamageListener]（幂等，仅首次调用生效）。
+         *
+         * 监听回调会将主线程的微体素损伤变动与双端 `2×2×2` 半格碰撞变动转发给对应 [PhysicsLevel] 的地形管理器。
+         *
+         * **线程安全**：任意线程安全（通常在 Spark-Core 模组初始化阶段调用）。
+         */
+        @JvmStatic
+        fun registerVoxelDamageListener() {
+            if (listenerRegistered) return
+            listenerRegistered = true
+            VoxelCarveCollector.registerListener(object : VoxelDamageListener {
+                override fun onServerSectionDamageChanged(level: ServerLevel, sectionPos: SectionPos) {
+                    SparkLevel.getPhysicsLevelOrNull(level)?.terrainManager?.markVoxelDamageSectionDirty(sectionPos)
+                }
+
+                override fun onServerSectionCollisionChanged(level: ServerLevel, sectionPos: SectionPos) {
+                    SparkLevel.getPhysicsLevelOrNull(level)?.terrainManager?.markDirtySections(setOf(sectionPos))
+                }
+
+                override fun onClientSectionCollisionChanged(level: Level, sectionPos: SectionPos) {
+                    SparkLevel.getPhysicsLevelOrNull(level)?.terrainManager?.markDirtySections(setOf(sectionPos))
+                }
+            })
+        }
+    }
 
     private val physicsProvider = PhysicsVoxelBlockProvider(physicsLevel)
 
     // ==================== 只读查询（物理线程） ====================
 
+    /**
+     * `O(1)` 判断指定方块在物理地形快照（`syncedMainHoles | pendingPhysicsHoles`）中是否存在微体素空洞损伤。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param worldPos 目标方块世界坐标
+     * @return `true` 表示该方块已加载且存在微体素空洞；否则返回 `false`
+     */
     fun hasDamage(worldPos: BlockPos): Boolean {
         val section = physicsLevel.terrainManager.getSectionForBlockPos(worldPos) ?: return false
         return section.hasVoxelDamage(worldPos)
     }
 
+    /**
+     * 在物理线程沿 `start → end` 零 GC 逐片遍历含实心微体素的横向切片（严格从近到远）。
+     *
+     * 读取视图自动叠加主线程同步掩码与本物理步已挖掩码（Read-Your-Own-Writes）。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param start       射线起点（世界坐标，单位：米）
+     * @param end         射线终点（世界坐标，单位：米）
+     * @param probeRadius 探测截面半径（单位：米，非负；`0f` 表示中心细线）
+     * @param visitor     切片回调，返回 `false` 立即终止遍历
+     */
     fun walkSolidSlices(
         start: Vec3,
         end: Vec3,
         probeRadius: Float,
         visitor: VoxelSliceVisitor
     ) {
-        VoxelSliceWalker.walk(physicsProvider, start, end, probeRadius, visitor)
+        VoxelMath.walkSolidSlices(physicsProvider, start, end, probeRadius, visitor)
     }
 
     // ==================== 预测性挖掘（物理线程） ====================
 
+    /**
+     * 在物理线程预测性挖出以 [center] 为球心的球形缺口（自动跨方块边界）。
+     *
+     * 半径会先经 [VoxelMath.quantizeRadius] / [VoxelMath.dequantizeRadius] 按 `0.5mm` 精度量化（上限 `32.7675m`），
+     * 确保物理线程、服务端主线程与客户端重放出的微体素掩码逐位一致；仅当底层世界为 [ServerLevel] 时向主线程投递合入队列。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param center  球心世界坐标（单位：米）
+     * @param radius  球形半径（单位：米，需 `> 0` 且有限；非法值或配置禁用时返回 [VoxelCarveResult.EMPTY]）
+     * @param profile 边缘毛刺与焦黑/红热视觉轮廓
+     * @return 本次预测性挖掘的聚合统计结果（其中 `collapsedBlocks` 为在物理侧触发预测 `markRemoved` 的方块数）
+     */
     fun carveSphere(center: Vec3, radius: Float, profile: VoxelCarveProfile): VoxelCarveResult {
-        val settings = VoxelDamageSettings.current()
-        if (!settings.enabled || !radius.isFinite() || radius <= 0f) return VoxelCarveResult.EMPTY
-        val qRadius = VoxelBitMath.quantizeRadius(radius)
-        val effRadius = VoxelBitMath.dequantizeRadius(qRadius)
+        if (!TerrainVoxelDamage.isEnabled() || !radius.isFinite() || radius <= 0f) return VoxelCarveResult.EMPTY
+        val qRadius = VoxelMath.quantizeRadius(radius)
+        val effRadius = VoxelMath.dequantizeRadius(qRadius)
         if (effRadius <= 0f) return VoxelCarveResult.EMPTY
 
-        val opMeta = VoxelCarveOpMeta.Sphere(center.x, center.y, center.z, qRadius, profile.roughness, profile.seed)
+        val collapseRatio = TerrainVoxelDamage.getCollapseRemainingRatio()
+        val opMeta = VoxelCarveOpMeta.Sphere(
+            center.x, center.y, center.z, qRadius, profile.roughness, profile.seed, profile.packStyleByte()
+        )
         var affected = 0
         var newlyCarved = 0
         var collapsed = 0
         val mutablePos = BlockPos.MutableBlockPos()
 
-        VoxelCarveMath.forEachBlockInSphere(center, effRadius, profile) { bx, by, bz ->
+        VoxelMath.forEachBlockInSphere(center, effRadius, profile) { bx, by, bz ->
             mutablePos.set(bx, by, bz)
-            val outcome = carveSphereSingleBlock(mutablePos, center, effRadius, profile, opMeta, settings)
+            val outcome = carveSphereSingleBlock(mutablePos, center, effRadius, profile, opMeta, collapseRatio)
             if (outcome > 0) {
                 affected++
                 newlyCarved += outcome
@@ -69,10 +167,36 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         return if (affected == 0) VoxelCarveResult.EMPTY else VoxelCarveResult(affected, newlyCarved, collapsed)
     }
 
+    /**
+     * 在物理线程沿 `start → end` 预测性挖出等半径圆柱通道（等价于 `startRadius == endRadius` 的 [carveCone]）。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param start   线段起点（世界坐标，单位：米）
+     * @param end     线段终点（世界坐标，单位：米）
+     * @param radius  圆柱半径（单位：米，需 `> 0` 且有限）
+     * @param profile 边缘毛刺与焦黑/红热视觉轮廓
+     * @return 本次预测性挖掘的聚合统计结果
+     */
     fun carveTunnel(start: Vec3, end: Vec3, radius: Float, profile: VoxelCarveProfile): VoxelCarveResult {
         return carveCone(start, end, radius, radius, profile)
     }
 
+    /**
+     * 在物理线程沿 `start → end` 预测性挖出变径圆台/锥形通道（入口半径 [startRadius] → 出口半径 [endRadius]）。
+     *
+     * 挖掘结果立即写入本地 `pendingPhysicsHoles` 以供本步后续物理射线立即可见，并在服务端维度下通过
+     * [VoxelCarveCollector.enqueueBlockDelta] 无锁回传给主线程合入。
+     *
+     * **线程安全**：仅限物理线程调用。
+     *
+     * @param start       线段起点（世界坐标，单位：米）
+     * @param end         线段终点（世界坐标，单位：米）
+     * @param startRadius 起点处截面半径（单位：米，非负）
+     * @param endRadius   终点处截面半径（单位：米，非负；与 [startRadius] 至少其一 `> 0`）
+     * @param profile     边缘毛刺与焦黑/红热视觉轮廓
+     * @return 本次预测性挖掘的聚合统计结果（配置禁用或无新增被挖体素时返回 [VoxelCarveResult.EMPTY]）
+     */
     fun carveCone(
         start: Vec3,
         end: Vec3,
@@ -80,21 +204,21 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         endRadius: Float,
         profile: VoxelCarveProfile
     ): VoxelCarveResult {
-        val settings = VoxelDamageSettings.current()
-        if (!settings.enabled) return VoxelCarveResult.EMPTY
+        if (!TerrainVoxelDamage.isEnabled()) return VoxelCarveResult.EMPTY
 
+        val collapseRatio = TerrainVoxelDamage.getCollapseRemainingRatio()
         val opMeta = VoxelCarveOpMeta.Cone(
             start.x, start.y, start.z, end.x, end.y, end.z,
-            startRadius, endRadius, profile.roughness, profile.seed
+            startRadius, endRadius, profile.roughness, profile.seed, profile.packStyleByte()
         )
         var affected = 0
         var newlyCarved = 0
         var collapsed = 0
         val mutablePos = BlockPos.MutableBlockPos()
 
-        VoxelCarveMath.forEachBlockInCone(start, end, startRadius, endRadius, profile) { bx, by, bz ->
+        VoxelMath.forEachBlockInCone(start, end, startRadius, endRadius, profile) { bx, by, bz ->
             mutablePos.set(bx, by, bz)
-            val outcome = carveConeSingleBlock(mutablePos, start, end, startRadius, endRadius, profile, opMeta, settings)
+            val outcome = carveConeSingleBlock(mutablePos, start, end, startRadius, endRadius, profile, opMeta, collapseRatio)
             if (outcome > 0) {
                 affected++
                 newlyCarved += outcome
@@ -115,23 +239,25 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         radius: Float,
         profile: VoxelCarveProfile,
         opMeta: VoxelCarveOpMeta,
-        settings: VoxelDamageSettings.Snapshot
+        collapseRatio: Float
     ): Int {
         val section = physicsLevel.terrainManager.getSectionForBlockPos(pos) ?: return 0
         val snap = section.getBlockSnapshot(pos) ?: return 0
         val state = snap.state
-        if (!LevelVoxelDamageManager.isBlockStateCarvableStateless(state)) return 0
+        if (!VoxelMath.isBlockStateCarvableStateless(state)) return 0
 
         val localIdx = SectionSnapshot.getIndexFromRelativePos(pos.x and 15, pos.y and 15, pos.z and 15)
-        val solidEntry = VoxelSolidMaskCache.get(state)
-        val delta = VoxelCarveMath.computeSphereDelta(
-            pos, solidEntry.mask,
+        val solidMask = VoxelMath.getOriginalSolidMask(state)
+        val solidCount = VoxelMath.getOriginalSolidCount(state)
+        if (solidCount <= 0) return 0
+        val delta = VoxelMath.computeSphereDelta(
+            pos, solidMask,
             section.getSyncedMainMask(localIdx),
             section.getPendingPhysicsMask(localIdx),
             center, radius, profile
         ) ?: return 0
 
-        return commitPhysicsDelta(section, pos.immutable(), localIdx, state, solidEntry, delta, opMeta, settings)
+        return commitPhysicsDelta(section, pos.immutable(), localIdx, state, solidMask, solidCount, delta, opMeta, profile.quantizedScorch(), collapseRatio)
     }
 
     private fun carveConeSingleBlock(
@@ -142,23 +268,25 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         endRadius: Float,
         profile: VoxelCarveProfile,
         opMeta: VoxelCarveOpMeta,
-        settings: VoxelDamageSettings.Snapshot
+        collapseRatio: Float
     ): Int {
         val section = physicsLevel.terrainManager.getSectionForBlockPos(pos) ?: return 0
         val snap = section.getBlockSnapshot(pos) ?: return 0
         val state = snap.state
-        if (!LevelVoxelDamageManager.isBlockStateCarvableStateless(state)) return 0
+        if (!VoxelMath.isBlockStateCarvableStateless(state)) return 0
 
         val localIdx = SectionSnapshot.getIndexFromRelativePos(pos.x and 15, pos.y and 15, pos.z and 15)
-        val solidEntry = VoxelSolidMaskCache.get(state)
-        val delta = VoxelCarveMath.computeConeDelta(
-            pos, solidEntry.mask,
+        val solidMask = VoxelMath.getOriginalSolidMask(state)
+        val solidCount = VoxelMath.getOriginalSolidCount(state)
+        if (solidCount <= 0) return 0
+        val delta = VoxelMath.computeConeDelta(
+            pos, solidMask,
             section.getSyncedMainMask(localIdx),
             section.getPendingPhysicsMask(localIdx),
             start, end, startRadius, endRadius, profile
         ) ?: return 0
 
-        return commitPhysicsDelta(section, pos.immutable(), localIdx, state, solidEntry, delta, opMeta, settings)
+        return commitPhysicsDelta(section, pos.immutable(), localIdx, state, solidMask, solidCount, delta, opMeta, profile.quantizedScorch(), collapseRatio)
     }
 
     private fun commitPhysicsDelta(
@@ -166,30 +294,28 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
         immutablePos: BlockPos,
         localIdx: Int,
         state: BlockState,
-        solidEntry: VoxelSolidMaskCache.Entry,
+        solidMask: LongArray,
+        solidCount: Int,
         deltaMask: LongArray,
         opMeta: VoxelCarveOpMeta,
-        settings: VoxelDamageSettings.Snapshot
+        scorchLevel: Int,
+        collapseRatio: Float
     ): Int {
-        val newlyCarved = section.mergePendingPhysicsCarve(localIdx, deltaMask, solidEntry.mask)
+        val newlyCarved = section.mergePendingPhysicsCarve(localIdx, deltaMask, solidMask)
         if (newlyCarved <= 0) return 0
 
-        // 仅服务端物理世界向主线程权威表提交持久化/同步挖掘任务
         val mcLevel = physicsLevel.mcLevel
         if (mcLevel is ServerLevel) {
-            LevelVoxelDamageManager.get(mcLevel).enqueuePhysicsCarve(
-                PendingBlockCarve(immutablePos, state, deltaMask, opMeta)
-            )
+            VoxelCarveCollector.enqueueBlockDelta(mcLevel, immutablePos, state, deltaMask, scorchLevel, opMeta)
         }
 
-        val remaining = VoxelBitMath.countRemainingSolid(
-            solidEntry.mask,
+        val remaining = VoxelMath.countRemainingSolid(
+            solidMask,
             section.getSyncedMainMask(localIdx),
             section.getPendingPhysicsMask(localIdx)
         )
-        val remainingRatio = remaining.toFloat() / solidEntry.solidCount.toFloat()
-        if (remaining == 0 || remainingRatio <= settings.collapseRemainingRatio) {
-            // 与现有方块级 markRemoved 对称：同帧后续射线立刻整块跳过
+        val remainingRatio = remaining.toFloat() / solidCount.toFloat()
+        if (remaining == 0 || remainingRatio <= collapseRatio) {
             section.markRemoved(immutablePos)
             return -newlyCarved
         }
@@ -222,12 +348,12 @@ class PhysicsTerrainVoxels(private val physicsLevel: PhysicsLevel) {
             val section = resolveSection(bx, by, bz) ?: return null
             lookupPos.set(bx, by, bz)
             val snap = section.getBlockSnapshot(lookupPos) ?: return null
-            return if (VoxelSolidMaskCache.getSolidCount(snap.state) > 0) snap.state else null
+            return if (VoxelMath.getOriginalSolidCount(snap.state) > 0) snap.state else null
         }
 
-        override fun getOriginalSolidMask(state: BlockState): LongArray = VoxelSolidMaskCache.getMask(state)
+        override fun getOriginalSolidMask(state: BlockState): LongArray = VoxelMath.getOriginalSolidMask(state)
 
-        override fun isFullSolidCube(state: BlockState): Boolean = VoxelSolidMaskCache.isFullCube(state)
+        override fun isFullSolidCube(state: BlockState): Boolean = VoxelMath.isFullSolidCube(state)
 
         override fun hasHoleDamage(bx: Int, by: Int, bz: Int): Boolean {
             val section = resolveSection(bx, by, bz) ?: return false

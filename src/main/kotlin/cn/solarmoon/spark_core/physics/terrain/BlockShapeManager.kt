@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.physics.terrain
 
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
-import cn.solarmoon.spark_core.physics.terrain.voxel.VoxelSolidMaskCache
+import io.github.sweetzonzi.voxel_carve.api.VoxelMath
 import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.bullet.collision.shapes.CollisionShape
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
@@ -262,10 +262,10 @@ class BlockShapeManager @JvmOverloads constructor(val physicsLevel: PhysicsLevel
     fun getShapeType(state: BlockState): Int = getMergeableShapeType(state)
 
     /** 获取方块的 16×16×16 原始实心微体素掩码（共享线程安全缓存）。 */
-    fun getOriginalSolidMask(state: BlockState): LongArray = VoxelSolidMaskCache.getMask(state)
+    fun getOriginalSolidMask(state: BlockState): LongArray = VoxelMath.getOriginalSolidMask(state)
 
     /** 获取方块的原始实心微体素数量（0..4096）。 */
-    fun getOriginalSolidCount(state: BlockState): Int = VoxelSolidMaskCache.getSolidCount(state)
+    fun getOriginalSolidCount(state: BlockState): Int = VoxelMath.getOriginalSolidCount(state)
 }
 
 fun BlockState.getBulletCollisionShape(level: PhysicsLevel): CollisionShape {

@@ -31,3 +31,10 @@ description='''${mod_description}'''
     versionRange="[${kotlinforforge_version},)"
     ordering="NONE"
     side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="voxel_carve"
+    mandatory=true
+    versionRange="[1.0.0,)"
+    ordering="NONE"
+    side="BOTH"

@@ -2,8 +2,6 @@ package cn.solarmoon.spark_core.physics.network
 
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.physics.terrain.TerrainUpdatePayload
-import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelDamagePayload
-import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelOpsPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundFadePayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundStopPayload
@@ -11,7 +9,6 @@ import cn.solarmoon.spark_core.visual_effect.camera_shake.CameraShakePayload
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.level.chunk.LevelChunk
 import net.minecraftforge.network.NetworkEvent
 import net.minecraftforge.network.NetworkRegistry
 import net.minecraftforge.network.PacketDistributor
@@ -81,22 +78,6 @@ object PhysicsNetwork {
             { buf -> SpreadingSoundStopPayload.decode(buf) },
             { payload, contextSupplier -> handleClientWork(contextSupplier) { ClientTerrainUpdateHandler.handleSpreadingSoundStop(payload) } }
         )
-
-        CHANNEL.registerMessage(
-            5,
-            SectionVoxelDamagePayload::class.java,
-            { payload, buf -> payload.encode(buf) },
-            { buf -> SectionVoxelDamagePayload.decode(buf) },
-            { payload, contextSupplier -> handleClientWork(contextSupplier) { ClientTerrainUpdateHandler.handleVoxelDamage(payload) } }
-        )
-
-        CHANNEL.registerMessage(
-            6,
-            SectionVoxelOpsPayload::class.java,
-            { payload, buf -> payload.encode(buf) },
-            { buf -> SectionVoxelOpsPayload.decode(buf) },
-            { payload, contextSupplier -> handleClientWork(contextSupplier) { ClientTerrainUpdateHandler.handleVoxelOps(payload) } }
-        )
     }
 
     private fun handleClientWork(
@@ -146,23 +127,5 @@ object PhysicsNetwork {
     @JvmStatic
     fun sendSpreadingSoundStop(level: ServerLevel, payload: SpreadingSoundStopPayload) {
         CHANNEL.send(PacketDistributor.DIMENSION.with { level.dimension() }, payload)
-    }
-
-    /** 向追踪指定区块的所有客户端发送微体素损伤快照包。 */
-    @JvmStatic
-    fun sendVoxelDamageToTrackingChunk(chunk: LevelChunk, payload: SectionVoxelDamagePayload) {
-        CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with { chunk }, payload)
-    }
-
-    /** 向追踪指定区块的所有客户端发送确定性微体素雕刻原语包。 */
-    @JvmStatic
-    fun sendVoxelOpsToTrackingChunk(chunk: LevelChunk, payload: SectionVoxelOpsPayload) {
-        CHANNEL.send(PacketDistributor.TRACKING_CHUNK.with { chunk }, payload)
-    }
-
-    /** 向单个玩家发送区块已有微体素损伤快照包。 */
-    @JvmStatic
-    fun sendVoxelDamageToPlayer(player: ServerPlayer, payload: SectionVoxelDamagePayload) {
-        CHANNEL.send(PacketDistributor.PLAYER.with { player }, payload)
     }
 }
