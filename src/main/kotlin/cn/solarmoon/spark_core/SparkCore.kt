@@ -34,8 +34,9 @@ class SparkCore(modEventBus: IEventBus, modContainer: ModContainer) {
         NativeLoader.load(MOD_ID)
         REGISTER.register(modEventBus)
 
-        // 注册 Common Config（服务端/客户端各自独立）
+        // 注册 Common Config（本地独立配置）与 Server Config（随世界存储并自动同步至客户端）
         modContainer.registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
+        modContainer.registerConfig(ModConfig.Type.SERVER, SparkCoreServerConfig.SPEC)
 
         if (FMLEnvironment.dist.isClient) {
             SparkClientEventRegister.register()

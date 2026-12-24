@@ -24,6 +24,7 @@ import net.minecraft.world.phys.Vec3
 import net.neoforged.neoforge.network.PacketDistributor
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
@@ -132,7 +133,20 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
     @Volatile
     private var totalDamagedBlocks: Int = 0
 
+    /**
+     * 线程安全的「半格碰撞已变形方块」并发索引（`BlockPos.asLong() -> effectiveHalfMask (0..254)`）。
+     * 供服务端光照线程（`ThreadedLevelLightEngine`）在 `getLightBlock` / `propagatesSkylightDown`
+     * 中无锁 O(1) 查询，绝不触碰 `ServerChunkCache` 或非线程安全的 `ChunkVoxelDamage`。
+     */
+    private val reducedCollisionHalfMasks = ConcurrentHashMap<Long, Int>()
+
     fun hasAnyDamagedBlocks(): Boolean = totalDamagedBlocks > 0
+
+    /** 任意线程安全：查询指定坐标的半格碰撞变形掩码（未变形返回 [VoxelHalfCollision.UNCHANGED]）。 */
+    fun getReducedHalfMaskThreadSafe(posLong: Long): Int {
+        if (reducedCollisionHalfMasks.isEmpty()) return VoxelHalfCollision.UNCHANGED
+        return reducedCollisionHalfMasks[posLong] ?: VoxelHalfCollision.UNCHANGED
+    }
 
     private val mainThreadProvider = MainThreadVoxelBlockProvider(this)
 
@@ -418,7 +432,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
             val secLong = SectionPos.asLong(pos)
             markDirtySectionForPhysics(secLong)
             if (removed.effectiveHalfMask >= 0) {
+                reducedCollisionHalfMasks.remove(pos.asLong())
                 dirtySectionsForBulletCollision.add(secLong)
+                level.lightEngine.checkBlock(pos)
             }
             enqueueClientClear(pos)
             if (chunkDamage.entries.isEmpty()) {
@@ -698,6 +714,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
             val solidEntry = VoxelSolidMaskCache.get(state)
             entry.value.recomputeCarvedSolidCount(solidEntry.mask)
             entry.value.updateEffectiveHalfMask(solidEntry, halfThreshold)
+            if (entry.value.effectiveHalfMask >= 0) {
+                reducedCollisionHalfMasks[posLong] = entry.value.effectiveHalfMask
+            }
         }
         totalDamagedBlocks += chunkDamage.entries.size
 
@@ -718,9 +737,19 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
     fun onChunkUnloaded(chunk: LevelChunk) {
         val attachmentType = SparkAttachments.CHUNK_VOXEL_DAMAGE.get()
         if (chunk.hasData(attachmentType)) {
-            val count = chunk.getData(attachmentType).entries.size
+            val entries = chunk.getData(attachmentType).entries
+            val count = entries.size
             if (count > 0) {
                 totalDamagedBlocks = (totalDamagedBlocks - count).coerceAtLeast(0)
+                if (reducedCollisionHalfMasks.isNotEmpty()) {
+                    val it = entries.long2ObjectEntrySet().fastIterator()
+                    while (it.hasNext()) {
+                        val e = it.next()
+                        if (e.value.effectiveHalfMask >= 0) {
+                            reducedCollisionHalfMasks.remove(e.longKey)
+                        }
+                    }
+                }
             }
         }
         activeRecoveryChunks.remove(chunk)
@@ -754,7 +783,9 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
                     val secLong = SectionPos.asLong(pos)
                     markDirtySectionForPhysics(secLong)
                     if (hadCollisionChange) {
+                        reducedCollisionHalfMasks.remove(entry.longKey)
                         dirtySectionsForBulletCollision.add(secLong)
+                        level.lightEngine.checkBlock(pos)
                     }
                     enqueueClientClear(pos)
                     changed = true
@@ -852,8 +883,12 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
 
         if (remaining == 0 || remainingRatio <= settings.collapseRemainingRatio) {
             // 触发全局崩塌阈值：移除损伤记录并拆块，同时向客户端发 2 字节清理原语
-            if (chunkDamage.entries.remove(posKey) != null) {
+            val removed = chunkDamage.entries.remove(posKey)
+            if (removed != null) {
                 totalDamagedBlocks = (totalDamagedBlocks - 1).coerceAtLeast(0)
+                if (removed.effectiveHalfMask >= 0) {
+                    reducedCollisionHalfMasks.remove(posKey)
+                }
             }
             chunk.setUnsaved(true)
             markDirtySectionForPhysics(SectionPos.asLong(pos))
@@ -872,7 +907,14 @@ class LevelVoxelDamageManager(val level: ServerLevel) {
         }
 
         if (blockDamage.updateEffectiveHalfMask(solidEntry, settings.halfVoxelCollisionThreshold)) {
+            val newMask = blockDamage.effectiveHalfMask
+            if (newMask >= 0) {
+                reducedCollisionHalfMasks[posKey] = newMask
+            } else {
+                reducedCollisionHalfMasks.remove(posKey)
+            }
             dirtySectionsForBulletCollision.add(SectionPos.asLong(pos))
+            level.lightEngine.checkBlock(pos)
         }
 
         chunk.setUnsaved(true)
