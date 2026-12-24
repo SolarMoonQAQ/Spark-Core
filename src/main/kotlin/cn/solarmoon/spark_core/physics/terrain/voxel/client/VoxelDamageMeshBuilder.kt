@@ -31,7 +31,6 @@ import kotlin.math.roundToInt
 object VoxelDamageMeshBuilder {
 
     private const val N = VoxelBitMath.GRID_SIZE
-    private const val INTERIOR_SHADE = 0.62f
     private const val MAX_CACHE_SIZE = 2048
 
     private val FACE_BAKERY = FaceBakery()
@@ -193,10 +192,24 @@ object VoxelDamageMeshBuilder {
                     val baked = FACE_BAKERY.bakeQuad(
                         lo, hi, elemFace, sprite, face, BlockModelRotation.X0_Y0, null, true, INTERIOR_MODEL_LOC
                     )
-                    out.add(darkenQuad(baked, INTERIOR_SHADE))
+                    out.add(darkenQuad(baked, interiorShadeFor(face, p)))
                 }
             }
         }
+    }
+
+    /** 按内壁朝向与离块边缘的腔体深度计算分层压暗系数，增强孔洞内部立体感。 */
+    @JvmStatic
+    fun interiorShadeFor(face: Direction, planeIdx: Int): Float {
+        val dirShade = when (face) {
+            Direction.UP -> 0.78f
+            Direction.NORTH, Direction.SOUTH -> 0.66f
+            Direction.EAST, Direction.WEST -> 0.56f
+            Direction.DOWN -> 0.46f
+        }
+        val edgeDist = minOf(planeIdx, N - planeIdx).coerceAtLeast(0)
+        val depthFactor = 1.0f - (edgeDist / 8.0f) * 0.12f
+        return dirShade * depthFactor
     }
 
     /** 2D 贪心矩形合并（就地清零 `cells`）。 */

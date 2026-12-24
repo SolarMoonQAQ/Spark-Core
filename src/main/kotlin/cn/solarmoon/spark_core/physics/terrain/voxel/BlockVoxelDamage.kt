@@ -10,7 +10,9 @@ class BlockVoxelDamage(
     val carvedMask: LongArray = LongArray(VoxelBitMath.WORD_COUNT),
     var carvedSolidCount: Int = 0,
     var version: Int = 1,
-    var recoverAtGameTime: Long = 0L
+    var recoverAtGameTime: Long = 0L,
+    /** 缓存的 2×2×2 半格碰撞掩码（`0..254` 表示碰撞已变形；[VoxelHalfCollision.UNCHANGED] 表示保持原碰撞）。 */
+    var effectiveHalfMask: Int = VoxelHalfCollision.UNCHANGED
 ) {
     /**
      * 将新增挖掘掩码合并到本方块。
@@ -46,6 +48,14 @@ class BlockVoxelDamage(
         }
         carvedSolidCount = count
         return count
+    }
+
+    /** 更新并返回 [effectiveHalfMask] 是否相对之前发生了实际变化。 */
+    fun updateEffectiveHalfMask(solidEntry: VoxelSolidMaskCache.Entry, thresholdRatio: Float): Boolean {
+        val next = VoxelHalfCollision.computeEffectiveHalfMask(solidEntry, carvedMask, thresholdRatio)
+        if (next == effectiveHalfMask) return false
+        effectiveHalfMask = next
+        return true
     }
 
     fun isEmpty(): Boolean = VoxelBitMath.isAllZero(carvedMask)

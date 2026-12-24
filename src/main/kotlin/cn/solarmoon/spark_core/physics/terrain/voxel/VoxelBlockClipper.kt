@@ -89,6 +89,7 @@ object VoxelBlockClipper {
     @JvmStatic
     fun getHoleMask(level: Level, pos: BlockPos): LongArray? {
         if (level is ServerLevel) {
+            if (!level.server.isSameThread) return null
             return LevelVoxelDamageManager.getOrNull(level)?.getDamage(pos)?.carvedMask
         }
         val bridge = LevelVoxelDamageManager.clientQueryBridge ?: return null

@@ -536,6 +536,81 @@ class TerrainVoxelDamageCoreTest {
         assertEquals(-5.0, rimHit.getLocation().z, 1e-4);
     }
 
+    @Test
+    void halfVoxelCollisionDropsCarvedOctantsAndKeepsSmallBulletHolesUnchanged() {
+        VoxelSolidMaskCache.Entry fullEntry = new VoxelSolidMaskCache.Entry(
+            VoxelBitMath.FULL_BLOCK_MASK,
+            VoxelBitMath.VOXEL_COUNT,
+            true,
+            0xFF,
+            new int[]{512, 512, 512, 512, 512, 512, 512, 512}
+        );
+
+        long[] smallBullet = VoxelCarveMath.computeConeDelta(
+            BlockPos.ZERO, VoxelBitMath.FULL_BLOCK_MASK, null, null,
+            new Vec3(0.5, 0.5, 0.0), new Vec3(0.5, 0.5, 1.0),
+            0.08f, 0.08f, VoxelCarveProfile.CLEAN
+        );
+        assertNotNull(smallBullet);
+        assertEquals(VoxelHalfCollision.UNCHANGED,
+            VoxelHalfCollision.computeEffectiveHalfMask(fullEntry, smallBullet, 0.20f),
+            "细弹孔不得改变 2x2x2 半格碰撞");
+
+        long[] upperHalfCarved = new long[VoxelBitMath.WORD_COUNT];
+        for (int z = 0; z < 16; z++) {
+            for (int y = 8; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    VoxelBitMath.setBit(upperHalfCarved, x, y, z);
+                }
+            }
+        }
+        assertEquals(0x0F,
+            VoxelHalfCollision.computeEffectiveHalfMask(fullEntry, upperHalfCarved, 0.20f),
+            "掏空上半层后应降采样为下半砖 0x0F");
+
+        long[] cornerCarved = new long[VoxelBitMath.WORD_COUNT];
+        for (int z = 8; z < 16; z++) {
+            for (int y = 8; y < 16; y++) {
+                for (int x = 8; x < 16; x++) {
+                    VoxelBitMath.setBit(cornerCarved, x, y, z);
+                }
+            }
+        }
+        assertEquals(0x7F,
+            VoxelHalfCollision.computeEffectiveHalfMask(fullEntry, cornerCarved, 0.20f),
+            "掏空单个 0.5m 角象限后应清零 bit 7 得到 0x7F");
+
+        assertEquals(VoxelHalfCollision.UNCHANGED,
+            VoxelHalfCollision.computeEffectiveHalfMask(fullEntry, upperHalfCarved, 0.0f));
+
+        VoxelSolidMaskCache.Entry nonHalfComplex = new VoxelSolidMaskCache.Entry(
+            VoxelBitMath.FULL_BLOCK_MASK, 256, false, 0, new int[8]
+        );
+        assertEquals(VoxelHalfCollision.UNCHANGED,
+            VoxelHalfCollision.computeEffectiveHalfMask(nonHalfComplex, upperHalfCarved, 0.20f),
+            "非半格复杂方块不得被膨胀或变形");
+    }
+
+    @Test
+    void interiorDirectionalShadeDistinguishesFacesAndDepth() {
+        float up = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.UP, 4);
+        float north = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.NORTH, 4);
+        float east = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.EAST, 4);
+        float down = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.DOWN, 4);
+        assertTrue(up > north && north > east && east > down,
+            "内壁方向光应满足 UP > NORTH > EAST > DOWN");
+
+        float shallow = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.NORTH, 1);
+        float deep = cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageMeshBuilder
+            .interiorShadeFor(net.minecraft.core.Direction.NORTH, 8);
+        assertTrue(shallow > deep, "深腔体内壁应比近块边缘内壁更暗");
+    }
+
     private static void clearBit(long[] mask, int idx) {
         mask[idx >>> 6] &= ~(1L << (idx & 63));
     }
