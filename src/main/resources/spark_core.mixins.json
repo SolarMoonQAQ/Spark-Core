@@ -19,6 +19,9 @@
     "extension.LevelMixin",
     "extension.LivingEntityMixin",
     "extension.MappedRegistryMixin",
+    "terrain.AbstractArrowVoxelHoleMixin",
+    "terrain.BlockGetterVoxelClipMixin",
+    "terrain.ClipContextAccessor",
     "terrain.ServerLevelMixin"
   ],
   "client": [

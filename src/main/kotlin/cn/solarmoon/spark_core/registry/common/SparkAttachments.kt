@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.registry.common
 
 import cn.solarmoon.spark_core.SparkCore
+import cn.solarmoon.spark_core.physics.terrain.voxel.ChunkVoxelDamage
 import com.mojang.serialization.Codec
 
 object SparkAttachments {
@@ -34,6 +35,17 @@ object SparkAttachments {
         )
         // 仅在非空时才序列化
         shouldSerialize = { it.isNotEmpty() }
+    }
+
+    /**
+     * 区块级稀疏 16×16×16 微体素地形损伤持久化 Attachment。
+     * 挂在 `LevelChunk` 上，仅在存在受损方块时写入 NBT。
+     */
+    val CHUNK_VOXEL_DAMAGE = SparkCore.REGISTER.attachment<ChunkVoxelDamage> {
+        id = "chunk_voxel_damage"
+        factory = { ChunkVoxelDamage() }
+        serializer = ChunkVoxelDamage.CODEC
+        shouldSerialize = { !it.isEmpty() }
     }
 
     @JvmStatic

@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.physics.terrain
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.registry.common.SparkAttachments
 import cn.solarmoon.spark_core.util.PPhase
@@ -857,6 +858,20 @@ class PhysicsChunkManager(
             val physicsSection = physicsChunk.getSection(sectionY) ?: return@forEach
             // 开始异步更新
             physicsSection.startAsyncUpdate(this)
+        }
+    }
+
+    /**
+     * 主线程空闲窗口调用：仅将本 tick 发生微体素变动的脏 Section 掩码推送到对应 [PhysicsChunkSection]，
+     * 并清空其上一帧的物理线程预测掩码。不触发 Bullet 地形重建。
+     */
+    fun syncVoxelDamageToPhysics(voxelManager: LevelVoxelDamageManager) {
+        voxelManager.drainDirtySectionsForPhysics { sectionPosLong ->
+            val sx = SectionPos.x(sectionPosLong)
+            val sy = SectionPos.y(sectionPosLong)
+            val sz = SectionPos.z(sectionPosLong)
+            val physicsSection = getSectionByCoords(sx, sz, sy) ?: return@drainDirtySectionsForPhysics
+            voxelManager.populateSectionMainHoles(physicsSection)
         }
     }
 

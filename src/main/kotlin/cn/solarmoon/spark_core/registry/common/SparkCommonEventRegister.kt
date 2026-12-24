@@ -7,6 +7,7 @@ import cn.solarmoon.spark_core.gas.ASCApplier
 import cn.solarmoon.spark_core.pack.SparkPackLoaderApplier
 import cn.solarmoon.spark_core.physics.body.CollisionFuncApplier
 import cn.solarmoon.spark_core.physics.level.PhysicsLevelApplier
+import cn.solarmoon.spark_core.physics.terrain.voxel.TerrainVoxelDamageEvents
 import cn.solarmoon.spark_core.state_machine.StateMachineApplier
 import cn.solarmoon.spark_core.state_machine.presets.PlayerBaseAnimStateMachine
 import net.neoforged.bus.api.IEventBus
@@ -17,6 +18,7 @@ object SparkCommonEventRegister {
     @JvmStatic
     fun register(bus: IEventBus) {
         add(PhysicsLevelApplier)
+        add(TerrainVoxelDamageEvents)
         add(AnimApplier)
         add(PlayerBaseAnimStateMachine.Modifier)
         add(DynamicStateAnimApplier)

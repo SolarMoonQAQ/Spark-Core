@@ -103,6 +103,15 @@ sourceSets.main {
 
 configurations {
     runtimeClasspath.get().extendsFrom(configurations["additionalRuntimeClasspath"])
+    create("devClientMods") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+    }
+}
+
+val clientOnlyMods = configurations.getByName("devClientMods")
+tasks.named<net.neoforged.moddevgradle.internal.RunGameTask>("runClient") {
+    classpathProvider.from(clientOnlyMods)
 }
 
 tasks.withType<ProcessResources>().configureEach {
@@ -303,6 +312,8 @@ dependencies {
 
     // 本地库 ------------------------------------------------------------------------------------------------------------
     implementation(files(fileTree(mapOf("dir" to "mods", "includes" to listOf("*.jar")))))
+    add("devClientMods", "com.sighs.autojs:AutoJS-neoforge-1.21.1:1.0.1")
+    add("devClientMods", "maven.modrinth:rhino:2101.2.7-build.85+Rhino-1.21")
 
     // 编译用，暂时无需依赖
     implementation("org.jetbrains.kotlin:kotlin-compiler-embeddable")
@@ -358,6 +369,13 @@ repositories {
     }
     maven {
         url = uri("https://maven.azuredoom.com/mods")
+    }
+    maven {
+        name = "Sighs Maven"
+        url = uri("https://maven.sighs.cc/repository/maven-releases/")
+        content {
+            includeGroup("com.sighs.autojs")
+        }
     }
     flatDir {
         dirs("libs")
