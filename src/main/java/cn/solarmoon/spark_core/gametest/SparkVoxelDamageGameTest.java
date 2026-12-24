@@ -21,6 +21,7 @@ import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -156,6 +157,17 @@ public final class SparkVoxelDamageGameTest {
         helper.assertTrue(Math.abs(outline.max(Direction.Axis.Y) - 1.0) < 1e-4,
             "OUTLINE 选框应维持完整 1.0 高，保证正常挖掘");
 
+        helper.assertTrue(!state.isSuffocating(level, targetPos),
+            "削掉上半层后 isSuffocating 应返回 false，避免钻洞窒息");
+        helper.assertTrue(!state.isViewBlocking(level, targetPos),
+            "削掉上半层后 isViewBlocking 应返回 false，避免第一人称全屏暗色遮挡");
+        helper.assertTrue(state.getLightBlock(level, targetPos) == 0,
+            "削掉上半层后 getLightBlock 应返回 0，避免洞内实体与第一人称光照归零");
+        helper.assertTrue(state.isSuffocating(EmptyBlockGetter.INSTANCE, targetPos),
+            "EmptyBlockGetter 静态查询不得被污染");
+        helper.assertTrue(state.getLightBlock(EmptyBlockGetter.INSTANCE, targetPos) == 15,
+            "EmptyBlockGetter 静态光照遮挡不得被污染");
+
         PhysicsLevel physics = SparkLevel.getPhysicsLevel(level);
         ChunkPos centerChunk = new ChunkPos(targetPos);
         CompletableFuture<Void> bulletChecked = new CompletableFuture<>();
@@ -163,6 +175,9 @@ public final class SparkVoxelDamageGameTest {
         String[] lastMsg = {"尚未轮询"};
 
         helper.succeedWhen(() -> {
+            int skyLight = level.getBrightness(LightLayer.SKY, targetPos);
+            helper.assertTrue(skyLight >= 12,
+                "削掉上半层并触发光照重算后，目标格内天光应非零（不再把洞内玩家渲染成全黑），实际 skyLight=" + skyLight);
             if (bulletChecked.isDone()) {
                 try {
                     bulletChecked.join();

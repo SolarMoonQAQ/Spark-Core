@@ -126,6 +126,40 @@ object VoxelHalfCollision {
         return HALF_VOXEL_SHAPES[mask and 0xFF]
     }
 
+    /**
+     * 判断指定方块是否因 2×2×2 半格降采样而不再是完整实心方块（至少被削去 1 个 0.5m 象限）。
+     * 供 `isSuffocating` / `isViewBlocking` 与原版半砖/楼梯语义对齐：半格受损块不造成窒息，
+     * 也不在第一人称触发全屏 `0.1f` 暗色贴图遮挡（`ScreenEffectRenderer.getOverlayBlock`）。
+     */
+    @JvmStatic
+    fun isHalfCollisionReduced(getter: BlockGetter, pos: BlockPos): Boolean {
+        return getReducedHalfMaskThreadSafe(getter, pos) >= 0
+    }
+
+    /**
+     * 任意线程安全（供服务端光照线程与客户端主线程共用）：
+     * 若目标方块存在至少 1 个贯通顶底的 0.5m×0.5m 竖直空列（`(low | high) != 0x0F`），返回 `true` 允许天光直射穿透。
+     */
+    @JvmStatic
+    fun allowsSkylightPropagation(getter: BlockGetter, pos: BlockPos): Boolean {
+        val mask = getReducedHalfMaskThreadSafe(getter, pos)
+        if (mask < 0) return false
+        val blockedCols = (mask and 0x0F) or ((mask ushr 4) and 0x0F)
+        return blockedCols != 0x0F
+    }
+
+    private fun getReducedHalfMaskThreadSafe(getter: BlockGetter, pos: BlockPos): Int {
+        val level = getter as? Level ?: return UNCHANGED
+        if (!VoxelBlockClipper.hasAnyDamage(level)) return UNCHANGED
+        if (VoxelDamageSettings.halfVoxelCollisionThreshold() <= 0f) return UNCHANGED
+        if (level is ServerLevel) {
+            val mgr = LevelVoxelDamageManager.getOrNull(level) ?: return UNCHANGED
+            return mgr.getReducedHalfMaskThreadSafe(pos.asLong())
+        }
+        val bridge = LevelVoxelDamageManager.clientQueryBridge ?: return UNCHANGED
+        return bridge.getEffectiveHalfMask(level, pos.x, pos.y, pos.z)
+    }
+
     /** 双端统一读取已缓存的受损方块有效碰撞半格掩码（未受损或未变形返回 [UNCHANGED]）。 */
     @JvmStatic
     fun getEffectiveHalfMask(level: Level, pos: BlockPos): Int {

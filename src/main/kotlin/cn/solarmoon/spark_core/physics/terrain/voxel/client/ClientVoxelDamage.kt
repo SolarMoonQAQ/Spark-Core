@@ -146,6 +146,7 @@ object ClientVoxelDamage : LevelVoxelDamageManager.ClientVoxelQueryBridge {
                     }
                     markSectionDirtyForRebuild(secLong, mutablePos)
                     if (removed.effectiveHalfMask >= 0) {
+                        level.lightEngine.checkBlock(mutablePos.immutable())
                         notifyClientPhysicsCollisionChanged(level, secPos)
                     }
                 }
@@ -165,6 +166,7 @@ object ClientVoxelDamage : LevelVoxelDamageManager.ClientVoxelQueryBridge {
                 }
                 markSectionDirtyForRebuild(secLong, mutablePos)
                 if ((old?.effectiveHalfMask ?: VoxelHalfCollision.UNCHANGED) != effectiveHalf) {
+                    level.lightEngine.checkBlock(mutablePos.immutable())
                     notifyClientPhysicsCollisionChanged(level, secPos)
                 }
             }
@@ -200,7 +202,10 @@ object ClientVoxelDamage : LevelVoxelDamageManager.ClientVoxelQueryBridge {
                             )
                             adjustAffectedSections(mutablePos, -1)
                             markSectionDirtyForRebuild(secLong, mutablePos)
-                            if (removed.effectiveHalfMask >= 0) anyCollisionChanged = true
+                            if (removed.effectiveHalfMask >= 0) {
+                                level.lightEngine.checkBlock(mutablePos.immutable())
+                                anyCollisionChanged = true
+                            }
                         }
                     }
                     if (secMap.isEmpty()) {
@@ -487,7 +492,10 @@ object ClientVoxelDamage : LevelVoxelDamageManager.ClientVoxelQueryBridge {
         }
         markSectionDirtyForRebuild(secLong, pos)
         if ((prev?.effectiveHalfMask ?: VoxelHalfCollision.UNCHANGED) != effectiveHalf) {
-            Minecraft.getInstance().level?.let { notifyClientPhysicsCollisionChanged(it, SectionPos.of(secLong)) }
+            Minecraft.getInstance().level?.let { lvl ->
+                lvl.lightEngine.checkBlock(pos.immutable())
+                notifyClientPhysicsCollisionChanged(lvl, SectionPos.of(secLong))
+            }
         }
     }
 

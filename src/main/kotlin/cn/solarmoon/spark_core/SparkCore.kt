@@ -47,6 +47,7 @@ class SparkCore {
         PhysicsNetwork.register()
         SparkSounds.register(MOD_BUS)
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
+        ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, SparkCoreServerConfig.SPEC)
 
         MinecraftForge.EVENT_BUS.register(PhysicsLevelApplier)
         MinecraftForge.EVENT_BUS.register(CollisionFuncApplier)
