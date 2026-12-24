@@ -128,7 +128,8 @@ tasks.withType<ProcessResources>().configureEach {
         "mod_authors" to project.property("mod_authors"),
         "mod_credits" to project.property("mod_credits"),
         "mod_description" to project.property("mod_description"),
-        "kotlinforforge_version" to project.property("kotlinforforge_version")
+        "kotlinforforge_version" to project.property("kotlinforforge_version"),
+        "voxel_carve_version" to project.property("voxel_carve_version")
     )
     inputs.properties(replaceProperties)
     filesMatching("META-INF/neoforge.mods.toml") {
@@ -266,6 +267,11 @@ dependencies {
     // KotlinForForge
     implementation("thedarkcolour:kotlinforforge-neoforge:${property("kotlinforforge_version")}")
 
+    // VoxelCarve：独立纯 Java 16³ 微体素破坏库（api 透传给下游 + jarJar 内嵌，玩家无需单独下载）
+    val voxelCarveDep = "io.github.sweetzonzi:voxel_carve-${property("minecraft_version")}-neoforge:${property("voxel_carve_version")}"
+    api(voxelCarveDep)
+    jarJar(voxelCarveDep)
+
     // FMOD 3.3.5 绑定面向 FMOD Engine 2.03；Core 及其原生库由 Minecraft 提供。
     implementation(fmodBinding) { isTransitive = false }
     add(fmodBindingArchive.name, fmodBinding)
@@ -375,6 +381,7 @@ repositories {
         url = uri("https://maven.sighs.cc/repository/maven-releases/")
         content {
             includeGroup("com.sighs.autojs")
+            includeGroup("io.github.sweetzonzi")
         }
     }
     flatDir {

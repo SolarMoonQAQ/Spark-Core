@@ -3,7 +3,8 @@ package cn.solarmoon.spark_core.physics.terrain
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
-import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.registry.common.SparkAttachments
 import cn.solarmoon.spark_core.util.PPhase
@@ -861,23 +862,26 @@ class PhysicsChunkManager(
         }
     }
 
+    private val pendingVoxelDamageSyncSections = LongOpenHashSet()
+
+    /** 由 `VoxelDamageListener` 在主线程通知：该 Section 的微体素空洞已变动，待同步窗口刷新给物理线程。 */
+    fun markVoxelDamageSectionDirty(sectionPos: SectionPos) {
+        pendingVoxelDamageSyncSections.add(sectionPos.asLong())
+    }
+
     /**
-     * 主线程空闲窗口调用：
-     * 1. 将本 tick 发生微体素变动的脏 Section 掩码推送到对应 [PhysicsChunkSection]，清空上一帧物理预测掩码；
-     * 2. 仅当某些 Section 的 `2×2×2` 半格碰撞掩码发生实际变化时，将其并入 [dirtySections] 交由随后
-     *    `updateDirtySections()` 触发 Bullet 地形异步重建（细弹孔不触及半格变化时零重建）。
+     * 主线程空闲窗口调用：将本 tick 发生微体素变动的脏 Section 权威掩码拉取到对应 [PhysicsChunkSection]，
+     * 并清空上一帧物理预测掩码。
      */
-    fun syncVoxelDamageToPhysics(voxelManager: LevelVoxelDamageManager) {
-        voxelManager.drainDirtySectionsForPhysics { sectionPosLong ->
-            val sx = SectionPos.x(sectionPosLong)
-            val sy = SectionPos.y(sectionPosLong)
-            val sz = SectionPos.z(sectionPosLong)
-            val physicsSection = getSectionByCoords(sx, sz, sy) ?: return@drainDirtySectionsForPhysics
-            voxelManager.populateSectionMainHoles(physicsSection)
+    fun syncVoxelDamageToPhysics(serverLevel: ServerLevel) {
+        if (pendingVoxelDamageSyncSections.isEmpty()) return
+        val it = pendingVoxelDamageSyncSections.iterator()
+        while (it.hasNext()) {
+            val secPos = SectionPos.of(it.nextLong())
+            val physicsSection = getSectionByCoords(secPos.x(), secPos.z(), secPos.y()) ?: continue
+            physicsSection.replaceSyncedMainHoles(VoxelCarveCollector.copySectionHoleMasks(serverLevel, secPos))
         }
-        voxelManager.drainDirtySectionsForBulletCollision { sectionPosLong ->
-            dirtySections.add(SectionPos.of(sectionPosLong))
-        }
+        pendingVoxelDamageSyncSections.clear()
     }
 
     fun loaded(pos: ChunkPos): Boolean {

@@ -2,6 +2,7 @@ package cn.solarmoon.spark_core
 
 import cn.solarmoon.spark_core.entry_builder.ObjectRegister
 import cn.solarmoon.spark_core.pack.NativeLoader
+import cn.solarmoon.spark_core.physics.terrain.voxel.PhysicsTerrainVoxels
 import cn.solarmoon.spark_core.registry.client.SparkClientEventRegister
 import cn.solarmoon.spark_core.registry.client.SparkModelRegister
 import cn.solarmoon.spark_core.registry.client.SparkParticleProviderRegister
@@ -34,9 +35,10 @@ class SparkCore(modEventBus: IEventBus, modContainer: ModContainer) {
         NativeLoader.load(MOD_ID)
         REGISTER.register(modEventBus)
 
-        // 注册 Common Config（本地独立配置）与 Server Config（随世界存储并自动同步至客户端）
+        // 注册 Common Config（本地独立配置）
         modContainer.registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
-        modContainer.registerConfig(ModConfig.Type.SERVER, SparkCoreServerConfig.SPEC)
+        // 注册 VoxelCarve 脏 Section 监听，桥接 Bullet 物理地形同步与半格碰撞重建
+        PhysicsTerrainVoxels.registerVoxelDamageListener()
 
         if (FMLEnvironment.dist.isClient) {
             SparkClientEventRegister.register()

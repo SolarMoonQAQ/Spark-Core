@@ -15,8 +15,6 @@ import cn.solarmoon.spark_core.pack.sync.SparkPackagePayload
 import cn.solarmoon.spark_core.pack.sync.SparkPackageReloadPayload
 import cn.solarmoon.spark_core.pack.sync.SparkPackageSendingTask
 import cn.solarmoon.spark_core.physics.terrain.TerrainUpdatePayload
-import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelDamagePayload
-import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelOpsPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundFadePayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundStopPayload
@@ -42,8 +40,6 @@ object SparkPayloadRegister {
         physics.playToClient(SpreadingSoundFadePayload.TYPE, SpreadingSoundFadePayload.STREAM_CODEC, SpreadingSoundFadePayload::handler)
         physics.playToClient(SpreadingSoundStopPayload.TYPE, SpreadingSoundStopPayload.STREAM_CODEC, SpreadingSoundStopPayload::handler)
         physics.playToClient(TerrainUpdatePayload.TYPE, TerrainUpdatePayload.STREAM_CODEC, TerrainUpdatePayload::handler)
-        physics.playToClient(SectionVoxelDamagePayload.TYPE, SectionVoxelDamagePayload.STREAM_CODEC, SectionVoxelDamagePayload::handleInClient)
-        physics.playToClient(SectionVoxelOpsPayload.TYPE, SectionVoxelOpsPayload.STREAM_CODEC, SectionVoxelOpsPayload::handleInClient)
 
         val pack = event.registrar("package")
         pack.configurationToClient(SparkPackagePayload.TYPE, SparkPackagePayload.STREAM_CODEC, SparkPackagePayload::handleInClient)

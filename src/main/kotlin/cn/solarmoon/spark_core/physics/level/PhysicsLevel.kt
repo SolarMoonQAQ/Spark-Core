@@ -10,8 +10,8 @@ import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import cn.solarmoon.spark_core.physics.terrain.FluidSample
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
-import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
 import cn.solarmoon.spark_core.physics.terrain.voxel.PhysicsTerrainVoxels
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
 import cn.solarmoon.spark_core.util.*
 import com.jme3.bullet.CollisionSpace
 import com.jme3.bullet.PhysicsSpace
@@ -332,7 +332,7 @@ abstract class PhysicsLevel(
         // 先排空上一物理步投射物提交的微体素挖掘，使后续主线程爆炸/光束立刻看到最新弹孔
         val serverLevel = mcLevel as? ServerLevel
         if (serverLevel != null) {
-            LevelVoxelDamageManager.getOrNull(serverLevel)?.applyPendingPhysicsEdits()
+            VoxelCarveCollector.drainPending(serverLevel)
         }
         // 更新世界刚体状态快照
         // 1️⃣ 结构同步（极少发生）
@@ -375,11 +375,9 @@ abstract class PhysicsLevel(
         // 统一更新地形
         terrainManager.processPendingBuildRequests() // ★ API 预约请求先消费（确保物理线程 IDLE 时构建）
         terrainManager.updateWeatherSlipIfNeeded()
-        // 推送本 tick 所有脏块的微体素空洞快照到物理地形，并把半格碰撞实际变化的 Section 并入脏重建队列
+        // 推送本 tick 所有脏块的微体素空洞快照到物理地形
         if (serverLevel != null) {
-            LevelVoxelDamageManager.getOrNull(serverLevel)?.let {
-                terrainManager.syncVoxelDamageToPhysics(it)
-            }
+            terrainManager.syncVoxelDamageToPhysics(serverLevel)
         }
         terrainManager.updateDirtySections()
         terrainManager.updateBuild(buildBoxes)

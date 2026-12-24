@@ -39,11 +39,6 @@ object SparkCoreConfig {
     @JvmStatic
     val PACK_ISSUE_NOTIFICATION: ModConfigSpec.EnumValue<PackIssueNotificationMode>
 
-    // ==================== 地形微体素破坏（本地渲染节流） ====================
-    /** 客户端同一 Section 触发重烘焙的最小间隔（tick） */
-    @JvmStatic
-    val TERRAIN_VOXEL_CLIENT_REBUILD_INTERVAL: ModConfigSpec.IntValue
-
     init {
         val builder = ModConfigSpec.Builder()
 
@@ -82,20 +77,6 @@ object SparkCoreConfig {
                 "Logs keep the full record regardless of this value.",
             )
             .defineEnum("packIssueNotification", PackIssueNotificationMode.DETAIL)
-
-        builder.comment(
-            "地形微体素破坏本地渲染配置（世界规则已迁移至 spark_core-server.toml）",
-            "Local rendering settings for terrain sub-voxel destruction (world rules live in spark_core-server.toml)."
-        ).push("terrainVoxelDamage")
-
-        TERRAIN_VOXEL_CLIENT_REBUILD_INTERVAL = builder
-            .comment(
-                "客户端同一 Section 重烘焙网格的最小间隔（tick，默认 2）",
-                "Minimum ticks between client chunk section rebuilds for voxel damage (default: 2)."
-            )
-            .defineInRange("clientRebuildIntervalTicks", 2, 1, 20)
-
-        builder.pop()
 
         SPEC = builder.build()
     }

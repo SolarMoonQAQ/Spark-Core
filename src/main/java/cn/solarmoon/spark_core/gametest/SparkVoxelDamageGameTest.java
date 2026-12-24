@@ -1,9 +1,9 @@
 package cn.solarmoon.spark_core.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
-import cn.solarmoon.spark_core.api.terrain.TerrainVoxelDamage;
-import cn.solarmoon.spark_core.api.terrain.VoxelCarveProfile;
-import cn.solarmoon.spark_core.api.terrain.VoxelCarveResult;
+import io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage;
+import io.github.sweetzonzi.voxel_carve.api.VoxelCarveProfile;
+import io.github.sweetzonzi.voxel_carve.api.VoxelCarveResult;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager;
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection;
