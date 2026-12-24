@@ -7,6 +7,9 @@ import cn.solarmoon.spark_core.physics.level.PhysicsLevelApplier
 import cn.solarmoon.spark_core.physics.network.PhysicsNetwork
 import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsDataMaps
 import cn.solarmoon.spark_core.physics.terrain.FluidPhysicsDataMaps
+import cn.solarmoon.spark_core.physics.terrain.voxel.TerrainVoxelDamageEvents
+import cn.solarmoon.spark_core.physics.terrain.voxel.client.ClientVoxelDamage
+import cn.solarmoon.spark_core.physics.terrain.voxel.client.VoxelDamageModelRegister
 import cn.solarmoon.spark_core.registry.client.SparkShaders
 import cn.solarmoon.spark_core.registry.common.SparkSounds
 import cn.solarmoon.spark_core.registry.common.SparkVisualEffects
@@ -49,10 +52,14 @@ class SparkCore {
         MinecraftForge.EVENT_BUS.register(CollisionFuncApplier)
         MinecraftForge.EVENT_BUS.register(BlockPhysicsDataMaps)
         MinecraftForge.EVENT_BUS.register(FluidPhysicsDataMaps)
+        MinecraftForge.EVENT_BUS.register(TerrainVoxelDamageEvents)
         if (FMLEnvironment.dist.isClient) {
             SparkShaders.register(MOD_BUS)
+            VoxelDamageModelRegister.register(MOD_BUS)
             SparkVisualEffects.register()
+            ClientVoxelDamage.init()
             MinecraftForge.EVENT_BUS.register(ClientPhysicsLevelApplier)
+            MinecraftForge.EVENT_BUS.register(ClientVoxelDamage)
             MinecraftForge.EVENT_BUS.register(VisualEffectTicker)
             MinecraftForge.EVENT_BUS.register(CameraShakeApplier)
         }

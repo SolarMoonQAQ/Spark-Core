@@ -2,6 +2,8 @@ package cn.solarmoon.spark_core.physics.network
 
 import cn.solarmoon.spark_core.api.SpreadingSoundHelper
 import cn.solarmoon.spark_core.physics.terrain.TerrainUpdatePayload
+import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelDamagePayload
+import cn.solarmoon.spark_core.physics.terrain.voxel.SectionVoxelOpsPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundFadePayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundPayload
 import cn.solarmoon.spark_core.sound.payload.SpreadingSoundStopPayload
@@ -52,5 +54,15 @@ object ClientTerrainUpdateHandler {
         if (!FMLEnvironment.dist.isClient) return
         val level = Minecraft.getInstance().level ?: return
         SpreadingSoundHelper.stopSound(level, payload.uuid())
+    }
+
+    fun handleVoxelDamage(payload: SectionVoxelDamagePayload) {
+        if (!FMLEnvironment.dist.isClient) return
+        SectionVoxelDamagePayload.clientHandler?.invoke(payload)
+    }
+
+    fun handleVoxelOps(payload: SectionVoxelOpsPayload) {
+        if (!FMLEnvironment.dist.isClient) return
+        SectionVoxelOpsPayload.clientHandler?.invoke(payload)
     }
 }

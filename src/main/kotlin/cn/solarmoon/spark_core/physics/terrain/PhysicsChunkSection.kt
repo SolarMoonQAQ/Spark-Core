@@ -7,6 +7,8 @@ import cn.solarmoon.spark_core.physics.body.addPhysicsBody
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.body.removePhysicsBody
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
+import cn.solarmoon.spark_core.physics.terrain.voxel.VoxelBitMath
 import cn.solarmoon.spark_core.util.BlockCollisionUtil
 import cn.solarmoon.spark_core.util.PPhase
 import com.jme3.bullet.collision.PhysicsCollisionObject
@@ -14,9 +16,11 @@ import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import kotlinx.coroutines.*
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunk
 import kotlin.math.floor
@@ -60,6 +64,19 @@ class PhysicsChunkSection(
      */
     @Volatile
     private var fluidIndexRef: SectionFluidIndex? = null
+
+    /**
+     * 主线程同步下来的微体素空洞掩码（独立于 `snapshotForCollision`，防止异步地形重建覆盖最新掩码）。
+     * 仅在 `PhysicsLevel.requestStep()` 物理线程空闲窗口由主线程整体替换。
+     */
+    @Volatile
+    private var syncedMainHoles: Int2ObjectOpenHashMap<LongArray>? = null
+
+    /**
+     * 物理线程本步预测性新挖的微体素空洞掩码。
+     * 物理线程独占写入；下一次 `PhysicsLevel.requestStep()` 排空合入主线程后，由主线程在空闲窗口清空。
+     */
+    private var pendingPhysicsHoles: Int2ObjectOpenHashMap<LongArray>? = null
     @Volatile
     private var lastSlipEpoch: Int = Int.MIN_VALUE
     @Volatile
@@ -196,6 +213,10 @@ class PhysicsChunkSection(
         if (snapshotForBuild == null) {
             snapshotForBuild = SectionSnapshot.snapshotFromChunk(physicsLevel.mcLevel, chunk, sectionPos)
             publishFluidIndex()
+            val serverLevel = physicsLevel.mcLevel as? ServerLevel
+            if (serverLevel != null) {
+                LevelVoxelDamageManager.get(serverLevel).populateSectionMainHoles(this)
+            }
         }
     }
 
@@ -479,7 +500,79 @@ class PhysicsChunkSection(
         snapshotForBuild = null
         snapshotForCollision = null
         fluidIndexRef = null
+        syncedMainHoles = null
+        pendingPhysicsHoles = null
         lastSlipEpoch = Int.MIN_VALUE
+    }
+
+    // ==================== 微体素空洞伴随状态（独立于 SectionSnapshot） ====================
+
+    /** 物理线程：判断该方块是否存在主线程已同步或本步新挖的微体素损伤。 */
+    fun hasVoxelDamage(worldPos: BlockPos): Boolean {
+        val localIdx = SectionSnapshot.getIndexFromRelativePos(
+            worldPos.x and 15,
+            worldPos.y and 15,
+            worldPos.z and 15
+        )
+        return hasVoxelDamageAtIndex(localIdx)
+    }
+
+    internal fun hasVoxelDamageAtIndex(blockLocalIndex: Int): Boolean {
+        val main = syncedMainHoles
+        if (main != null && main.containsKey(blockLocalIndex)) return true
+        val pending = pendingPhysicsHoles
+        return pending != null && pending.containsKey(blockLocalIndex)
+    }
+
+    /** 物理线程：综合 `syncedMainHoles | pendingPhysicsHoles` 判断单个微体素是否已被挖空（零分配）。 */
+    internal fun isVoxelHoleBitSet(blockLocalIndex: Int, voxelIndex: Int): Boolean {
+        val word = voxelIndex ushr 6
+        val bit = 1L shl (voxelIndex and 63)
+        val mainMask = syncedMainHoles?.get(blockLocalIndex)
+        if (mainMask != null && (mainMask[word] and bit) != 0L) return true
+        val pendingMask = pendingPhysicsHoles?.get(blockLocalIndex)
+        return pendingMask != null && (pendingMask[word] and bit) != 0L
+    }
+
+    internal fun getSyncedMainMask(blockLocalIndex: Int): LongArray? = syncedMainHoles?.get(blockLocalIndex)
+
+    internal fun getPendingPhysicsMask(blockLocalIndex: Int): LongArray? = pendingPhysicsHoles?.get(blockLocalIndex)
+
+    /** 物理线程：将本步预测性挖掘掩码 OR 进 `pendingPhysicsHoles`，返回新增实心微体素数。 */
+    internal fun mergePendingPhysicsCarve(
+        blockLocalIndex: Int,
+        deltaMask: LongArray,
+        originalSolid: LongArray
+    ): Int {
+        val mainMask = syncedMainHoles?.get(blockLocalIndex)
+        var pendingMap = pendingPhysicsHoles
+        var pendingMask = pendingMap?.get(blockLocalIndex)
+        var newlyCarved = 0
+        for (w in 0 until VoxelBitMath.WORD_COUNT) {
+            val effective = deltaMask[w] and originalSolid[w]
+            if (effective == 0L) continue
+            val existing = (mainMask?.get(w) ?: 0L) or (pendingMask?.get(w) ?: 0L)
+            val added = effective and existing.inv()
+            if (added != 0L) {
+                if (pendingMap == null) {
+                    pendingMap = Int2ObjectOpenHashMap()
+                    pendingPhysicsHoles = pendingMap
+                }
+                if (pendingMask == null) {
+                    pendingMask = LongArray(VoxelBitMath.WORD_COUNT)
+                    pendingMap.put(blockLocalIndex, pendingMask)
+                }
+                pendingMask[w] = pendingMask[w] or added
+                newlyCarved += java.lang.Long.bitCount(added)
+            }
+        }
+        return newlyCarved
+    }
+
+    /** 主线程空闲窗口：替换权威空洞快照并清空上一帧物理预测累积。 */
+    internal fun replaceSyncedMainHoles(newMainHoles: Int2ObjectOpenHashMap<LongArray>?) {
+        syncedMainHoles = newMainHoles
+        pendingPhysicsHoles?.clear()
     }
 
     private fun destroyPhysicsBody(preserveActivationIntent: Boolean = false) {

@@ -7,6 +7,9 @@
     "accessor.BlockBehaviourAccessor",
     "extension.LevelMixin",
     "extension.PhysicsEntityMixin",
+    "terrain.AbstractArrowVoxelHoleMixin",
+    "terrain.BlockGetterVoxelClipMixin",
+    "terrain.ClipContextAccessor",
     "terrain.ServerLevelMixin"
   ],
   "client": [

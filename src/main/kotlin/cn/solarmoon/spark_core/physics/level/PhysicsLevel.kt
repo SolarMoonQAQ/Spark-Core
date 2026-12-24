@@ -10,6 +10,8 @@ import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import cn.solarmoon.spark_core.physics.terrain.FluidSample
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
+import cn.solarmoon.spark_core.physics.terrain.voxel.LevelVoxelDamageManager
+import cn.solarmoon.spark_core.physics.terrain.voxel.PhysicsTerrainVoxels
 import cn.solarmoon.spark_core.util.*
 import com.jme3.bullet.CollisionSpace
 import com.jme3.bullet.PhysicsSpace
@@ -22,6 +24,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
@@ -151,6 +154,8 @@ abstract class PhysicsLevel(
     //地形碰撞相关
     lateinit var terrainManager: PhysicsChunkManager
     lateinit var blockShapeManager: BlockShapeManager
+    /** 物理线程专用地形微体素读写入口（投射物穿透查询与预测性挖掘）。 */
+    lateinit var terrainVoxels: PhysicsTerrainVoxels
 
     // ========== 流体查询便捷转发（物理线程调用，语义见 PhysicsChunkManager） ==========
 
@@ -324,6 +329,11 @@ abstract class PhysicsLevel(
         }
         // 保存当前tick的实体列表
         entities = requestEntities()
+        // 先排空上一物理步投射物提交的微体素挖掘，使后续主线程爆炸/光束立刻看到最新弹孔
+        val serverLevel = mcLevel as? ServerLevel
+        if (serverLevel != null) {
+            LevelVoxelDamageManager.getOrNull(serverLevel)?.applyPendingPhysicsEdits()
+        }
         // 更新世界刚体状态快照
         // 1️⃣ 结构同步（极少发生）
         worldSnapshot.syncStructure()
@@ -370,6 +380,12 @@ abstract class PhysicsLevel(
         terrainManager.updateActivation(activationBoxes)
         // 清理过期的预约调度（投射物区块加载释放）
         terrainManager.updateScheduledChunks()
+        // 推送本 tick 所有脏块的微体素空洞快照到物理地形，并清空上一帧物理预测累积（不重建 Bullet 地形）
+        if (serverLevel != null) {
+            LevelVoxelDamageManager.getOrNull(serverLevel)?.let {
+                terrainManager.syncVoxelDamageToPhysics(it)
+            }
+        }
 
         if (singleThreadMode) {
             // ★ 单线程模式：直接同步执行 stepPhysics，跳过协程路径
@@ -417,6 +433,7 @@ abstract class PhysicsLevel(
             world = PhysicsWorld(this@PhysicsLevel)
             terrainManager = PhysicsChunkManager(this@PhysicsLevel)
             blockShapeManager = BlockShapeManager(this@PhysicsLevel)
+            terrainVoxels = PhysicsTerrainVoxels(this@PhysicsLevel)
             onInitialized?.invoke()
             runtimeReady = true
         }
