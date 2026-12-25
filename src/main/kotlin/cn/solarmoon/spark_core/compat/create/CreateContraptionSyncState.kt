@@ -40,6 +40,19 @@ data class ContraptionSyncSnapshot(
  */
 class CreateContraptionSyncState {
 
+    companion object {
+        /** Fixed Minecraft tick interval (20 Hz), matching Bullet simulation time instead of wall-clock jitter. */
+        const val MC_TICK_SECONDS: Double = 0.05
+        private const val MC_TICK_SECONDS_F: Float = 0.05f
+
+        /** Wrap an Euler angle delta (degrees) into [-180, 180) so 360° crossings never spike angular velocity. */
+        internal fun wrapAngleDelta(deltaDeg: Float): Float {
+            var wrapped = (deltaDeg + 180f) % 360f
+            if (wrapped < 0f) wrapped += 360f
+            return wrapped - 180f
+        }
+    }
+
     /**
      * 最近一次参与同步的装置对象引用。
      *
@@ -47,6 +60,11 @@ class CreateContraptionSyncState {
      * 需要在下一次物理同步中重建碰撞形状与索引映射。
      */
     private var lastContraption: Contraption? = null
+
+    /**
+     * 是否已经记录过首帧位姿；首帧只建立基准并发布零速度快照，避免从 (0,0,0) 算出巨幅速度尖峰。
+     */
+    private var initialized: Boolean = false
 
     /**
      * 碰撞形状脏标记。
@@ -144,13 +162,23 @@ class CreateContraptionSyncState {
         secondYRotation: Float
     ) {
         val now = System.nanoTime()
-        val dt = (now - lastSyncNanoTime).coerceAtLeast(1) / 1_000_000_000.0
 
-        val velocity = position.subtract(lastPosition).scale(1.0 / dt)
-        val angVelX = (xRotation - lastXRotation) / dt.toFloat()
-        val angVelY = (yRotation - lastYRotation) / dt.toFloat()
-        val angVelZ = (zRotation - lastZRotation) / dt.toFloat()
-        val angVelSecondY = (secondYRotation - lastSecondYRotation) / dt.toFloat()
+        val velocity: Vec3
+        val angVelX: Float
+        val angVelY: Float
+        val angVelZ: Float
+        if (!initialized) {
+            initialized = true
+            velocity = Vec3.ZERO
+            angVelX = 0f
+            angVelY = 0f
+            angVelZ = 0f
+        } else {
+            velocity = position.subtract(lastPosition).scale(1.0 / MC_TICK_SECONDS)
+            angVelX = wrapAngleDelta(xRotation - lastXRotation) / MC_TICK_SECONDS_F
+            angVelY = wrapAngleDelta(yRotation - lastYRotation) / MC_TICK_SECONDS_F
+            angVelZ = wrapAngleDelta(zRotation - lastZRotation) / MC_TICK_SECONDS_F
+        }
 
         lastPosition = position
         lastXRotation = xRotation
@@ -168,7 +196,7 @@ class CreateContraptionSyncState {
             linearVelocity = velocity,
             angularVelX = angVelX,
             angularVelY = angVelY,
-            angularVelZ = angVelZ + angVelSecondY,
+            angularVelZ = angVelZ,
             nanoTime = now
         )
     }
@@ -177,6 +205,7 @@ class CreateContraptionSyncState {
      * 重置同步状态（首次创建或重建时调用）。
      */
     fun reset() {
+        initialized = false
         lastPosition = Vec3.ZERO
         lastXRotation = 0f
         lastYRotation = 0f

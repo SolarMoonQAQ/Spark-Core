@@ -1,8 +1,8 @@
 package cn.solarmoon.spark_core.compat.create
 
 import cn.solarmoon.spark_core.SparkCore
-import net.neoforged.fml.ModList
-import net.neoforged.neoforge.common.NeoForge
+import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.fml.ModList
 
 /**
  * Create（机械动力）兼容入口。
@@ -16,7 +16,7 @@ import net.neoforged.neoforge.common.NeoForge
 object CreateCompat {
 
     /**
-     * 机械动力在 NeoForge 环境中的 mod id。
+     * 机械动力在 Forge 环境中的 mod id。
      */
     const val MOD_ID = "create"
 
@@ -45,7 +45,7 @@ object CreateCompat {
         IS_LOADED = ModList.get().isLoaded(MOD_ID)
         if (IS_LOADED && !hooksRegistered) {
             // 仅在确认 Create 已加载后再触发类加载，确保“可选兼容”语义安全。
-            NeoForge.EVENT_BUS.register(CreateContraptionPhysicsApplier)
+            MinecraftForge.EVENT_BUS.register(CreateContraptionPhysicsApplier)
             hooksRegistered = true
         }
     }

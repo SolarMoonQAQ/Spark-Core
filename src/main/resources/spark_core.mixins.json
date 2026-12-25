@@ -3,8 +3,11 @@
   "minVersion": "0.8.5",
   "package": "cn.solarmoon.spark_core.mixin",
   "compatibilityLevel": "JAVA_17",
+  "plugin": "cn.solarmoon.spark_core.mixin.MixinConfig",
   "mixins": [
     "accessor.BlockBehaviourAccessor",
+    "compat.create.AbstractContraptionEntityMixin",
+    "compat.create.ContraptionMixin",
     "extension.LevelMixin",
     "extension.PhysicsEntityMixin",
     "terrain.ServerLevelMixin"

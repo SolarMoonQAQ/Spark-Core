@@ -76,7 +76,12 @@ sourceSets.main {
             "cn/solarmoon/spark_core/animation/*.kt",
             "cn/solarmoon/spark_core/client/**",
             "cn/solarmoon/spark_core/command/**",
-            "cn/solarmoon/spark_core/compat/**",
+            "cn/solarmoon/spark_core/compat/CompatDetector.kt",
+            "cn/solarmoon/spark_core/compat/accelerated_rendering/**",
+            "cn/solarmoon/spark_core/compat/first_person_model/**",
+            "cn/solarmoon/spark_core/compat/player_animator/**",
+            "cn/solarmoon/spark_core/compat/real_camera/**",
+            "cn/solarmoon/spark_core/compat/sodium/**",
             "cn/solarmoon/spark_core/delta_sync/**",
             "cn/solarmoon/spark_core/entity/**",
             "cn/solarmoon/spark_core/entry_builder/**",
@@ -149,7 +154,8 @@ sourceSets.main {
             "cn/solarmoon/spark_core/particle/**",
             "cn/solarmoon/spark_core/util/RegisterUtil.java",
             "cn/solarmoon/spark_core/mixin/animation/**",
-            "cn/solarmoon/spark_core/mixin/compat/**",
+            "cn/solarmoon/spark_core/mixin/compat/azurelib/**",
+            "cn/solarmoon/spark_core/mixin/compat/geckolib/**",
             "cn/solarmoon/spark_core/mixin/event/**",
             "cn/solarmoon/spark_core/mixin/resource/**",
             "cn/solarmoon/spark_core/mixin/extension/BlockAttachedEntityMixin.java",
@@ -159,7 +165,6 @@ sourceSets.main {
             "cn/solarmoon/spark_core/mixin/extension/LivingEntityMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/LocalPlayerMixin.java",
             "cn/solarmoon/spark_core/mixin/extension/MappedRegistryMixin.java",
-            "cn/solarmoon/spark_core/mixin/MixinConfig.java",
             "cn/solarmoon/spark_core/mixin_iris/**",
             "cn/solarmoon/spark_core/gametest/SparkWorldgenPackGameTest.java",
             "cn/solarmoon/spark_core/EntityPatch.java",
@@ -186,7 +191,7 @@ sourceSets {
                 "cn/solarmoon/spark_core/animation/model/**",
                 "cn/solarmoon/spark_core/animation/state/**",
                 "cn/solarmoon/spark_core/client/**",
-                "cn/solarmoon/spark_core/compat/**",
+                "cn/solarmoon/spark_core/compat/sodium/**",
                 "cn/solarmoon/spark_core/pack/**",
                 "cn/solarmoon/spark_core/particle/**"
             )
@@ -230,6 +235,19 @@ repositories {
     maven {
         url = uri("https://maven.neoforged.net/releases")
     }
+    maven {
+        url = uri("https://cursemaven.com")
+        content {
+            includeGroup("curse.maven")
+        }
+    }
+    maven {
+        name = "Create Maven"
+        url = uri("https://maven.createmod.net")
+        content {
+            includeGroup("net.createmod.ponder")
+        }
+    }
 }
 
 dependencies {
@@ -237,6 +255,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0")
     modImplementation("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
     jarJar("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
+    modCompileOnly("curse.maven:create-328085:7178761")
+    modCompileOnly("net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91") {
+        isTransitive = false
+    }
 
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
 

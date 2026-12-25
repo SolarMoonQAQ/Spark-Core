@@ -2,9 +2,11 @@ package cn.solarmoon.spark_core.compat.create
 
 import cn.solarmoon.spark_core.physics.PhysicsHost
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
+import cn.solarmoon.spark_core.physics.body.onPrePhysicsTick
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.physics.toVec3d
+import cn.solarmoon.spark_core.util.Subscription
 import cn.solarmoon.spark_core.util.toBQuaternion
 import cn.solarmoon.spark_core.util.toRadians
 import com.jme3.bullet.collision.PhysicsCollisionObject
@@ -83,12 +85,29 @@ class CreateContraptionPhysicsHost(
     /**
      * 子形状索引到本地方块坐标映射
      */
+    @Volatile
     private var childShapeToLocalBlock: Map<Int, BlockPos> = emptyMap()
 
     /**
      * 本地方块坐标到方块状态映射
      */
+    @Volatile
     private var localBlockStates: Map<BlockPos, BlockState> = emptyMap()
+
+    /**
+     * 主线程构建完成、等待物理线程应用的最新碰撞形状结果。
+     */
+    @Volatile
+    private var pendingShapeResult: CreateContraptionShapeBuilder.BuildResult? = null
+
+    /**
+     * 宿主是否已释放（实体离场或世界卸载）。
+     */
+    @Volatile
+    var isDisposed: Boolean = false
+        private set
+
+    private val prePhysicsSub: Subscription = body.onPrePhysicsTick { onPhysicsTick() }
 
     // ========== 物理线程本地外推状态 ==========
 
@@ -114,13 +133,19 @@ class CreateContraptionPhysicsHost(
         entityRef = WeakReference(entity)
     }
 
+    fun dispose() {
+        isDisposed = true
+        prePhysicsSub.dispose()
+    }
+
     /**
-     * 主线程调用（20Hz）：计算速度并发布同步快照。
+     * 主线程调用（20Hz）：构建待替换的碰撞形状并发布不可变位姿/速度快照。
      *
-     * 仅在首次同步时（[latestSnapshot] 为 null）直接设置刚体位姿，
-     * 后续所有位姿更新完全由 [onPhysicsTick] 中的速度外推驱动。
+     * 绝不从主线程直接修改 Bullet 刚体的 `collisionShape` 或位姿，
+     * 所有原生写入统一在物理线程 [applyPendingStateOnPhysicsThread] 与 [onPhysicsTick] 中执行。
      */
     fun onSyncTick(entity: AbstractContraptionEntity) {
+        if (isDisposed) return
         bindEntity(entity)
         val contraption = entity.contraption ?: return
         currentContraption = contraption
@@ -131,27 +156,14 @@ class CreateContraptionPhysicsHost(
         }
 
         if (syncState.consumeShapeDirty()) {
-            rebuildShape(contraption)
+            // 在主线程安全读取 Contraption / BlockState，仅构造未挂载的复合形状供物理线程切换。
+            pendingShapeResult = CreateContraptionShapeBuilder.build(contraption)
         }
 
-        // 每次同步周期都立即更新一次位姿
         val anchor = entity.anchorVec
         val bodyOrigin = anchor.add(0.5, 0.5, 0.5)
         val rotationState = entity.rotationState
 
-        // 首次同步：刚体尚未被 onPhysicsTick 初始化过，直接设置正确位姿
-        val isFirstSync = syncState.latestSnapshot == null
-        if (isFirstSync) {
-            val rotation = Quaternionf().rotateZYX(
-                rotationState.zRotation.toRadians(),
-                rotationState.yRotation.toRadians(),
-                rotationState.xRotation.toRadians()
-            )
-            body.setPhysicsLocationDp(bodyOrigin.toVec3d())
-            body.setPhysicsRotation(rotation.toBQuaternion())
-        }
-
-        // 计算速度并发布快照（由 updateLastTransform 内部完成）
         syncState.updateLastTransform(
             bodyOrigin,
             rotationState.xRotation,
@@ -162,15 +174,36 @@ class CreateContraptionPhysicsHost(
     }
 
     /**
+     * 物理线程调用：在刚体入世前应用主线程准备好的初始形状与位姿，避免第 0 帧停在原点。
+     */
+    fun applyPendingStateOnPhysicsThread() {
+        applyPendingShape()
+        val snapshot = syncState.latestSnapshot ?: return
+        if (lastProcessedSnapshot == null) {
+            lastProcessedSnapshot = snapshot
+            accumulatedTime = 0f
+            extrapolationOrigin = snapshot.position
+            extrapolationOriginXRot = snapshot.xRot
+            extrapolationOriginYRot = snapshot.yRot
+            extrapolationOriginZRot = snapshot.zRot
+            body.setPhysicsLocationDp(snapshot.position.toVec3d())
+            val rotation = Quaternionf().rotateZYX(
+                snapshot.zRot.toRadians(),
+                snapshot.yRot.toRadians(),
+                snapshot.xRot.toRadians()
+            )
+            body.setPhysicsRotation(rotation.toBQuaternion())
+        }
+    }
+
+    /**
      * 物理线程每次 substep 前调用（100Hz）。
      *
-     * 从最新同步快照出发，使用速度外推当前位置，消除离散跳跃导致的抖振。
-     *
-     * 外推公式：
-     *   position(t) = origin.position + linearVelocity × t
-     *   rotation(t) = origin.rotation + angularVelocity × t
+     * 先应用待切换的碰撞形状，再从最新同步快照出发做速度外推，消除离散跳跃导致的抖振。
      */
-    fun onPhysicsTick(entity: AbstractContraptionEntity) {
+    fun onPhysicsTick() {
+        if (isDisposed) return
+        applyPendingShape()
         val snapshot = syncState.latestSnapshot ?: return
 
         // 检测新快照 → 重置外推起点
@@ -206,6 +239,16 @@ class CreateContraptionPhysicsHost(
             extrapolatedXRot.toRadians()
         )
         body.setPhysicsRotation(rotation.toBQuaternion())
+    }
+
+    fun onPhysicsTick(@Suppress("UNUSED_PARAMETER") entity: AbstractContraptionEntity) = onPhysicsTick()
+
+    private fun applyPendingShape() {
+        val pending = pendingShapeResult ?: return
+        pendingShapeResult = null
+        body.collisionShape = pending.shape
+        childShapeToLocalBlock = pending.childShapeToLocalBlock
+        localBlockStates = pending.localBlockStates
     }
 
     fun getContactBlockPosByChildShapeId(childShapeId: Int): BlockPos? {
@@ -252,13 +295,4 @@ class CreateContraptionPhysicsHost(
         return localBlockStates[blockPos]
     }
 
-    /**
-     * 在物理线程中重建装置碰撞形状与索引映射
-     */
-    private fun rebuildShape(contraption: Contraption) {
-        val result = CreateContraptionShapeBuilder.build(contraption)
-        body.collisionShape = result.shape
-        childShapeToLocalBlock = result.childShapeToLocalBlock
-        localBlockStates = result.localBlockStates
-    }
 }

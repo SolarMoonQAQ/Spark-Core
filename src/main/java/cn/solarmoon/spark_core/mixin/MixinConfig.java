@@ -1,19 +1,22 @@
 package cn.solarmoon.spark_core.mixin;
 
-import com.llamalad7.mixinextras.platform.neoforge.MixinExtrasConfigPlugin;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Set;
 
-public class MixinConfig extends MixinExtrasConfigPlugin {
+public class MixinConfig implements IMixinConfigPlugin {
 
-    // 使用独立的Logger避免引用SparkCore触发早期类加载
-    private static final Logger LOGGER = LoggerFactory.getLogger("SparkCore-MixinConfig");
+    @Override
+    public void onLoad(String mixinPackage) {
+    }
+
+    @Override
+    public String getRefMapperConfig() {
+        return null;
+    }
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
@@ -21,8 +24,24 @@ public class MixinConfig extends MixinExtrasConfigPlugin {
         if (mixinClassName.contains(".compat.create.")) {
             return hasClass("com.simibubi.create.content.contraptions.Contraption");
         }
-        // 其他mixin正常应用
-        return super.shouldApplyMixin(targetClassName, mixinClassName);
+        return true;
+    }
+
+    @Override
+    public void acceptTargets(Set<String> myTargets, Set<String> otherTargets) {
+    }
+
+    @Override
+    public List<String> getMixins() {
+        return null;
+    }
+
+    @Override
+    public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+    }
+
+    @Override
+    public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
     }
 
     /**
