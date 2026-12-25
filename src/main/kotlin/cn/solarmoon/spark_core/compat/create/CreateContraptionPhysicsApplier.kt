@@ -1,15 +1,12 @@
 package cn.solarmoon.spark_core.compat.create
 
-import cn.solarmoon.spark_core.api.physicsLevel
-import cn.solarmoon.spark_core.event.PhysicsEntityTickEvent
-import cn.solarmoon.spark_core.physics.body.addPhysicsBody
+import cn.solarmoon.spark_core.api.physicsLevelOrNull
 import cn.solarmoon.spark_core.physics.body.removePhysicsBody
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity
 import com.simibubi.create.content.contraptions.Contraption
 import net.minecraft.world.level.Level
 import net.neoforged.bus.api.SubscribeEvent
-import net.neoforged.fml.ModList
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent
 import net.neoforged.neoforge.event.level.LevelEvent
@@ -73,76 +70,64 @@ object CreateContraptionPhysicsApplier {
      */
     @SubscribeEvent
     fun onEntityJoin(event: EntityJoinLevelEvent) {
-        if (!ModList.get().isLoaded(CreateCompat.MOD_ID)) return
+        if (!CreateCompat.IS_LOADED) return
         val entity = event.entity as? AbstractContraptionEntity ?: return
         val level = event.level ?: return
-        val physicsLevel = level.physicsLevel
+        val physicsLevel = level.physicsLevelOrNull ?: return
 
         val host = bucket(physicsLevel).computeIfAbsent(entity.id) {
             CreateContraptionPhysicsHost(physicsLevel)
         }
         host.bindEntity(entity)
 
-        // 若当前已有 contraption，提前绑定并打脏，保证下一同步周期重建形状
-        entity.contraption?.let {
-            bindContraption(it, host)
-            host.markShapeDirty()
+        // 若当前已有 contraption，立即在主线程预构建初始形状并发布零速度初始快照。
+        if (entity.contraption != null) {
+            host.onSyncTick(entity)
         }
 
-        // 同一 host 只允许一次入世界，避免重复添加碰撞体
-        if (!host.body.isInWorld) {
-            physicsLevel.mcLevel.addPhysicsBody(host.body)
+        // 在物理线程中应用初始形状与位姿后挂载进 Bullet 世界，避免首帧停在原点。
+        physicsLevel.submitImmediateTask {
+            if (!host.isDisposed && !host.body.isInWorld) {
+                host.applyPendingStateOnPhysicsThread()
+                physicsLevel.world.addCollisionObject(host.body)
+            }
         }
     }
 
     /**
-     * 装置离开世界时移除刚体并清理映射。
+     * 装置离开世界时释放宿主并移除刚体。
      */
     @SubscribeEvent
     fun onEntityLeave(event: EntityLeaveLevelEvent) {
-        if (!ModList.get().isLoaded(CreateCompat.MOD_ID)) return
+        if (!CreateCompat.IS_LOADED) return
         val entity = event.entity as? AbstractContraptionEntity ?: return
         val level = event.level ?: return
-        val physicsLevel = level.physicsLevel
+        val physicsLevel = level.physicsLevelOrNull ?: return
 
         val levelBucket = hostsByLevel[physicsLevel] ?: return
         val host = levelBucket.remove(entity.id) ?: return
 
+        host.dispose()
         host.currentContraption?.let { hostsByContraption.remove(it) }
         entity.contraption?.let { hostsByContraption.remove(it) }
-        if (host.body.isInWorld) {
-            physicsLevel.mcLevel.removePhysicsBody(host.body)
-        }
+        physicsLevel.mcLevel.removePhysicsBody(host.body)
     }
 
     /**
-     * 主线程同步周期回调
+     * 主线程同步周期回调（tick 结束后触发，确保位姿已更新）。
      *
-     * 该事件由 SparkCore 在主线程 pre-tick 阶段抛出，
-     * 这里按“实体所在 level 的 physicsLevel 分桶”定位 host，避免跨端误命中
+     * 这里按“实体所在 level 的 physicsLevel 分桶”定位 host，避免跨端误命中。
+     * 物理线程更新由 [CreateContraptionPhysicsHost] 内部通过 `body.onPrePhysicsTick` 注册，
+     * 不再额外监听 `PhysicsEntityTickEvent` 以免重复步进。
      */
     @SubscribeEvent
-    fun onEntityTick(event: EntityTickEvent.Pre) {
-        if (!ModList.get().isLoaded(CreateCompat.MOD_ID)) return
+    fun onEntityTick(event: EntityTickEvent.Post) {
+        if (!CreateCompat.IS_LOADED) return
         val entity = event.entity as? AbstractContraptionEntity ?: return
-        val physicsLevel = entity.level().physicsLevel
+        if (entity.isRemoved) return
+        val physicsLevel = entity.level().physicsLevelOrNull ?: return
         val host = hostsByLevel[physicsLevel]?.get(entity.id) ?: return
         host.onSyncTick(entity)
-    }
-
-    /**
-     * 主线程同步周期回调
-     *
-     * 该事件由 SparkCore 在主线程 pre-tick 阶段抛出，
-     * 这里按“实体所在 level 的 physicsLevel 分桶”定位 host，避免跨端误命中
-     */
-    @SubscribeEvent
-    fun onPhysicsEntityTick(event: PhysicsEntityTickEvent) {
-        if (!ModList.get().isLoaded(CreateCompat.MOD_ID)) return
-        val entity = event.entity as? AbstractContraptionEntity ?: return
-        val physicsLevel = entity.level().physicsLevel
-        val host = hostsByLevel[physicsLevel]?.get(entity.id) ?: return
-        host.onPhysicsTick(entity)
     }
 
     /**
@@ -154,16 +139,15 @@ object CreateContraptionPhysicsApplier {
      */
     @SubscribeEvent
     fun onLevelUnload(event: LevelEvent.Unload) {
-        if (!ModList.get().isLoaded(CreateCompat.MOD_ID)) return
+        if (!CreateCompat.IS_LOADED) return
         val level = event.level as? Level ?: return
-        val physicsLevel = level.physicsLevel
+        val physicsLevel = level.physicsLevelOrNull ?: return
         val levelBucket = hostsByLevel.remove(physicsLevel) ?: return
 
         levelBucket.values.forEach { host ->
+            host.dispose()
             host.currentContraption?.let { hostsByContraption.remove(it) }
-            if (host.body.isInWorld) {
-                physicsLevel.mcLevel.removePhysicsBody(host.body)
-            }
+            physicsLevel.mcLevel.removePhysicsBody(host.body)
         }
         levelBucket.clear()
     }
