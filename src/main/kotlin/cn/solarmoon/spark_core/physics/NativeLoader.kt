@@ -41,11 +41,13 @@ object NativeLoader {
     /**
      * 按偏好从强到弱排列的候选档。
      *
-     * Windows/Linux 优先 `bullet_dpmt`（compound 容差补丁 + 双精度多线程求解），
-     * 其次 `bullet_dp`；macOS 只有 `bullet_dp`；Android 为 `bullet_dp -> bullet_sp`。
+     * Windows/Linux 使用 `bullet_dp`（规避上游 Libbulletjme `DpMt` OpenMP 在
+     * `jmeFilterCallback::needBroadphaseCollision` 中无锁读写共享 `m_pAttachEnv` 导致的 JNI 竞态崩溃；
+     * `bullet_dpmt` 已从投放目录移除，待上游修复后再评估恢复）；
+     * macOS 只有 `bullet_dp`；Android 为 `bullet_dp -> bullet_sp`。
      */
     private fun candidatesFor(platform: com.jme3.system.Platform.Os): List<String> = when (platform) {
-        Windows, Linux -> listOf("bullet_dpmt", "bullet_dp")
+        Windows, Linux -> listOf("bullet_dp")
         MacOS -> listOf("bullet_dp")
         Android -> listOf("bullet_dp", "bullet_sp")
         else -> throw IllegalStateException("Bullet 物理库不支持该系统平台: $platform")
