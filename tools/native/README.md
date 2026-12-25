@@ -1,18 +1,20 @@
 # Libbulletjme compound 接触容差补丁
 
-`src/main/resources/natives/bullet_dpmt/windows/x86_64/bulletjme.dll` 由本目录的补丁与
-脚本从 Libbulletjme 源码重建；`natives/` 下其余十个二进制是上游发布的出厂件。
+`src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll` 由本目录的补丁与
+脚本从 Libbulletjme `23.2.0` 源码重建；`natives/` 下其余 7 个 Bullet 二进制均来自
+Maven Central 官方 `23.2.0` 发布包（Linux / macOS `DpRelease`，Android `SpRelease`）。
+`natives/bullet_dpmt/` 因上游 OpenMP JNI 竞态已从投放目录移除。
 
 | 项 | 值 |
 | --- | --- |
 | 上游 | `https://github.com/stephengold/Libbulletjme` |
-| 提交 | `78b76008`（版本 23.1.2） |
-| flavor | DpMt（`BT_USE_DOUBLE_PRECISION` + `BT_THREADSAFE` + `BT_USE_OPENMP`） |
+| 提交 | `f06cb29c`（版本 23.2.0） |
+| flavor | Dp（`BT_USE_DOUBLE_PRECISION`，单线程，不启用 `BT_THREADSAFE` / OpenMP） |
 | 配置 | Release，静态 CRT（`/MT`） |
 | 目标 | Windows x86_64 |
-| 产物 | `src/main/resources/natives/bullet_dpmt/windows/x86_64/bulletjme.dll` |
-| 字节数 | 2,428,416 |
-| SHA256 | `0FD8884255BD930DE0DBD2A24368FE6A9F32ABA5A4F0BF48D41C023902B0B0EC` |
+| 产物 | `src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll` |
+| 字节数 | 2,403,328 |
+| SHA256 | `F0707A0147BF3C5AA9C667CEF3DDCD3C823FA77A4CC60B23086D2ABA7D5A6CA1` |
 
 ## 问题
 
@@ -99,14 +101,18 @@ compound 时 wrapper 的 `getCollisionShape()` 可能是子 compound，补丁不
 ## 构建
 
 ```bat
-tools\native\build-libbulletjme-dpmt.bat <Libbulletjme 源码根> <输出目录>
+tools\native\build-libbulletjme-dp.bat <Libbulletjme 源码根> <输出目录>
 ```
+
+（同目录的 `build-libbulletjme-dpmt.bat` 保留供参考；因上游 Libbulletjme `DpMt` 在
+`jmeFilterCallback::needBroadphaseCollision` 中无锁读写共享 `m_pAttachEnv` 存在 OpenMP JNI 竞态，
+当前 `NativeLoader` 在 Windows / Linux 上统一加载单线程 `bullet_dp`。）
 
 脚本用 `VsDevCmd.bat` 启动一个带 MSVC 环境的 shell，再直驱 `javac -h` / `cl` / `link`。
 官方指南里的 `./gradlew build` 走 Gradle 的 `cpp` 插件，该插件靠 `vswhere.exe` 或 VS 注册表
 定位工具链；目标机器上两者都不存在，因此改走这条不依赖 Gradle 探测的路径。在工具链能被
-Gradle 正常定位的机器上，`./gradlew -Ptarget=Windows64 -Pflavor=DpMt -Pbt=Release
-bulletjmeWindows64ReleaseDpMtSharedLibrary` 与脚本等价。
+Gradle 正常定位的机器上，`./gradlew -Ptarget=Windows64 -Pflavor=Dp -Pbt=Release
+bulletjmeWindows64ReleaseDpSharedLibrary` 与脚本等价。
 
 物理热点测量用的 Quickprof 构建在命令末尾加 `quickprof`（定义 `BT_ENABLE_PROFILE`）。它是
 临时实验构件，建议输出到 `tools/native/quickprof/`：该目录已加入 `.gitignore`，不在任何
@@ -121,36 +127,34 @@ sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
 
 | 参数 | 值 | 理由 |
 | --- | --- | --- |
-| `/MT` | 静态 CRT | 出厂 DLL 只导入 `WS2_32`、`VCOMP140`、`KERNEL32`；`/MD` 会额外引入 `MSVCP140`/`VCRUNTIME140` |
+| `/MT` | 静态 CRT | 单线程 `Dp` DLL 只导入 `WS2_32`、`KERNEL32`；`/MD` 会额外引入 `MSVCP140`/`VCRUNTIME140` |
 | `/O2 /Ob3` | Release | 与 `build.gradle` 的 Release 分支一致 |
-| `/openmp` | 多线程 flavor | `BT_THREADSAFE` + `BT_USE_OPENMP` 需要 |
-| `/D BT_USE_DOUBLE_PRECISION` | 双精度 | Dp/DpMt flavor |
-| `/D BT_THREADSAFE /D BT_USE_OPENMP` | 多线程 | DpMt flavor |
+| `/D BT_USE_DOUBLE_PRECISION` | 双精度 | Dp flavor（不传 `/openmp`、`/D BT_THREADSAFE`、`/D BT_USE_OPENMP`） |
 | `javac -h` | 生成 JNI 头 | `src/main/native/glue` 依赖 `com_jme3_bullet_*.h` |
 
 ## 安装
 
-覆盖 `src/main/resources/natives/bullet_dpmt/windows/x86_64/bulletjme.dll`（SHA256 与字节数
+覆盖 `src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll`（SHA256 与字节数
 见文首表格），然后重建 jar：
 
 ```bash
 ./gradlew --offline jar
 ```
 
-**不要从上游发布包整包替换 `natives/`。** 十一个二进制里有十个是 23.1.0 出厂件、这一个是
-23.1.2 加补丁的构建，整包覆盖会把补丁连同版本标记一起抹掉，而构建与测试都不会报错。替换前
-比对文首表格的 SHA256。
+**不要从上游发布包整包替换 `natives/`。** 其余 7 个 Bullet 二进制是上游 `23.2.0` 出厂件，
+而 Windows x86_64 这个是 `23.2.0` 加补丁的自编译构建；整包覆盖会把补丁悄悄抹掉，
+而构建与测试都不会报错。替换前比对文首表格的 SHA256。
 
-覆盖前把出厂件另存一份（不要留在 `natives/` 里）；需要时从 Libbulletjme 的 23.1.0 发布包取回。
+覆盖前把出厂件另存一份（不要留在 `natives/` 里）；需要时从 Libbulletjme 的 `23.2.0` 发布包取回。
 
-运行中的 JVM 会打印 `Dp_Mt_Libbulletjme version 23.1.2 initializing`；版本号来自源码树，
-可以与出厂 DLL 的 `23.1.0` 区分。
+运行中的 JVM 会打印 `Dp_Libbulletjme version 23.2.0 initializing`，与内嵌 Java 层
+`NativeLibrary.expectedVersion = "23.2.0"` 一致。
 
 ## 退场条件
 
 补丁是上游修正到位之前的临时构件。上游发布了包含同等修正的构件之后：
 
-1. 用该构件替换 `natives/bullet_dpmt/windows/x86_64/bulletjme.dll`，其余 flavor 一并升到同一版本；
+1. 用该构件替换 `natives/bullet_dp/windows/x86_64/bulletjme.dll`，其余 flavor 一并升到同一版本；
 2. 删除本目录的补丁、脚本与本文；
 3. 更新文首 SHA256 到新构件。
 

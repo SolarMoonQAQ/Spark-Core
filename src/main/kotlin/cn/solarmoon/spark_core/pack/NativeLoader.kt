@@ -104,12 +104,12 @@ object NativeLoader {
      *
      * | 平台 | 候选顺序 | 原因 |
      * |---|---|---|
-     * | Windows / Linux | `bullet_dpmt` → `bullet_dp` | 桌面拿双精度 + 多线程求解；上游不提供 macOS 的 Mt 构件 |
+     * | Windows / Linux | `bullet_dp` | 规避上游 Libbulletjme `DpMt`（OpenMP）在 `jmeFilterCallback::needBroadphaseCollision` 中无锁读写共享 `m_pAttachEnv` 导致的 JNI 竞态崩溃；`bullet_dpmt` 已从投放目录移除，待上游修复后再评估恢复 |
      * | macOS | `bullet_dp` | 上游 Mt 的可构建条件含 `(os != 'osx')`，不存在 `MacOSX*-DpMt*.jar` |
      * | Android | `bullet_dp` → `bullet_sp` | 上游未发布 Android 的 Dp 构件；`bullet_dp` 目录留空即可，将来放入 `.so` 自动生效 |
      */
     private fun candidatesFor(platform: com.jme3.system.Platform.Os): List<String> = when (platform) {
-        Windows, Linux -> listOf("bullet_dpmt", "bullet_dp")
+        Windows, Linux -> listOf("bullet_dp")
         MacOS -> listOf("bullet_dp")
         Android -> listOf("bullet_dp", "bullet_sp")
         else -> throw ModLoadingException(ModLoadingIssue.error("Bullet 物理库不支持该系统平台: $platform"))
