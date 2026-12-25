@@ -8,18 +8,90 @@ import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.util.Subscription
 import cn.solarmoon.spark_core.util.toBQuaternion
-import cn.solarmoon.spark_core.util.toRadians
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity
 import com.simibubi.create.content.contraptions.Contraption
 import com.simibubi.create.content.contraptions.ContraptionCollider
+import com.simsilica.mathd.Vec3d
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaternionf
 import java.lang.ref.WeakReference
+
+/**
+ * 物理线程运动学刚体外推与速度写入器。
+ *
+ * 在 `prePhysicsTick`（位于 Bullet `saveKinematicState` 之后、`solveConstraints` 之前）
+ * 显式写入位姿与世界空间线/角速度，避免连续调用 `setPhysicsLocationDp` 和 `setPhysicsRotation`
+ * 覆写 `m_interpolationWorldTransform` 导致运动学线速度被 Bullet 差分清零。
+ */
+internal class ContraptionKinematicStepper {
+
+    companion object {
+        /** 限幅：最多外推 0.06s（略大于一个 MC tick），防止主线程卡顿导致过度偏离。 */
+        const val MAX_EXTRAPOLATION_SECONDS: Float = 0.06f
+    }
+
+    private var lastProcessedSnapshot: ContraptionSyncSnapshot? = null
+    private var accumulatedTime: Float = 0f
+    private var lastClampedTime: Float = 0f
+    private var extrapolationOrigin: Vec3 = Vec3.ZERO
+    private var extrapolationOriginRot: Quaternionf = Quaternionf()
+
+    fun applyInitial(body: PhysicsRigidBody, snapshot: ContraptionSyncSnapshot) {
+        if (lastProcessedSnapshot != null) return
+        lastProcessedSnapshot = snapshot
+        accumulatedTime = 0f
+        lastClampedTime = 0f
+        extrapolationOrigin = snapshot.position
+        extrapolationOriginRot = Quaternionf(snapshot.rotation)
+        body.setPhysicsLocationDp(snapshot.position.toVec3d())
+        body.setPhysicsRotation(snapshot.rotation.toBQuaternion())
+        body.setLinearVelocityDp(Vec3d(0.0, 0.0, 0.0))
+        body.setAngularVelocityDp(Vec3d(0.0, 0.0, 0.0))
+    }
+
+    fun step(body: PhysicsRigidBody, snapshot: ContraptionSyncSnapshot, fixedDt: Float) {
+        if (snapshot !== lastProcessedSnapshot) {
+            lastProcessedSnapshot = snapshot
+            accumulatedTime = 0f
+            lastClampedTime = 0f
+            extrapolationOrigin = snapshot.position
+            extrapolationOriginRot = Quaternionf(snapshot.rotation)
+        }
+
+        val prevClamped = lastClampedTime
+        accumulatedTime += fixedDt
+        val clampedTime = accumulatedTime.coerceAtMost(MAX_EXTRAPOLATION_SECONDS)
+        lastClampedTime = clampedTime
+
+        val extrapolatedPos = extrapolationOrigin.add(
+            snapshot.linearVelocity.scale(clampedTime.toDouble())
+        )
+        val extrapolatedRot = CreateContraptionSyncState.integrateWorldRotation(
+            extrapolationOriginRot,
+            snapshot.angularVelocityRad,
+            clampedTime
+        )
+
+        // 达到外推上限时同步将表面速度归零，避免装置停住后仍把载具像传送带一样甩走。
+        val effectiveScale = if (fixedDt > 0f) {
+            ((clampedTime - prevClamped) / fixedDt).coerceIn(0f, 1f).toDouble()
+        } else {
+            0.0
+        }
+        val effectiveLinearVel = snapshot.linearVelocity.scale(effectiveScale)
+        val effectiveAngularVel = snapshot.angularVelocityRad.scale(effectiveScale)
+
+        body.setPhysicsLocationDp(extrapolatedPos.toVec3d())
+        body.setPhysicsRotation(extrapolatedRot.toBQuaternion())
+        body.setLinearVelocityDp(effectiveLinearVel.toVec3d())
+        body.setAngularVelocityDp(effectiveAngularVel.toVec3d())
+    }
+}
 
 /**
  * Create 装置在 Spark 物理系统中的宿主对象
@@ -111,19 +183,7 @@ class CreateContraptionPhysicsHost(
 
     // ========== 物理线程本地外推状态 ==========
 
-    /** 物理线程本地：上次处理的快照引用，用于检测新同步 */
-    private var lastProcessedSnapshot: ContraptionSyncSnapshot? = null
-
-    /** 物理线程本地：从上一次同步开始累计的时间（秒） */
-    private var accumulatedTime: Float = 0f
-
-    /** 物理线程本地：外推起点的位置（即快照中的权威位置） */
-    private var extrapolationOrigin: Vec3 = Vec3.ZERO
-
-    /** 物理线程本地：外推起点的欧拉角（度） */
-    private var extrapolationOriginXRot: Float = 0f
-    private var extrapolationOriginYRot: Float = 0f
-    private var extrapolationOriginZRot: Float = 0f
+    private val kinematicStepper = ContraptionKinematicStepper()
 
     fun markShapeDirty() {
         syncState.markShapeDirty()
@@ -179,66 +239,20 @@ class CreateContraptionPhysicsHost(
     fun applyPendingStateOnPhysicsThread() {
         applyPendingShape()
         val snapshot = syncState.latestSnapshot ?: return
-        if (lastProcessedSnapshot == null) {
-            lastProcessedSnapshot = snapshot
-            accumulatedTime = 0f
-            extrapolationOrigin = snapshot.position
-            extrapolationOriginXRot = snapshot.xRot
-            extrapolationOriginYRot = snapshot.yRot
-            extrapolationOriginZRot = snapshot.zRot
-            body.setPhysicsLocationDp(snapshot.position.toVec3d())
-            val rotation = Quaternionf().rotateZYX(
-                snapshot.zRot.toRadians(),
-                snapshot.yRot.toRadians(),
-                snapshot.xRot.toRadians()
-            )
-            body.setPhysicsRotation(rotation.toBQuaternion())
-        }
+        kinematicStepper.applyInitial(body, snapshot)
     }
 
     /**
      * 物理线程每次 substep 前调用（100Hz）。
      *
-     * 先应用待切换的碰撞形状，再从最新同步快照出发做速度外推，消除离散跳跃导致的抖振。
+     * 先应用待切换的碰撞形状，再从最新同步快照出发做速度外推并显式写入运动学速度。
      */
     fun onPhysicsTick() {
         if (isDisposed) return
         applyPendingShape()
         val snapshot = syncState.latestSnapshot ?: return
-
-        // 检测新快照 → 重置外推起点
-        if (snapshot !== lastProcessedSnapshot) {
-            lastProcessedSnapshot = snapshot
-            accumulatedTime = 0f
-            extrapolationOrigin = snapshot.position
-            extrapolationOriginXRot = snapshot.xRot
-            extrapolationOriginYRot = snapshot.yRot
-            extrapolationOriginZRot = snapshot.zRot
-        }
-
         val fixedDt = 1f / physicsLevel.tps
-        accumulatedTime += fixedDt
-
-        // 限幅：最多外推一个主线程 tick 间隔，防止速度突变导致严重偏离
-        val clampedTime = accumulatedTime.coerceAtMost(0.06f)
-
-        // 外推位置
-        val extrapolatedPos = extrapolationOrigin.add(
-            snapshot.linearVelocity.scale(clampedTime.toDouble())
-        )
-        // 装置位姿是绝对世界坐标，走 Dp 写入（决策 D4）
-        body.setPhysicsLocationDp(extrapolatedPos.toVec3d())
-
-        // 外推旋转
-        val extrapolatedXRot = extrapolationOriginXRot + snapshot.angularVelX * clampedTime
-        val extrapolatedYRot = extrapolationOriginYRot + snapshot.angularVelY * clampedTime
-        val extrapolatedZRot = extrapolationOriginZRot + snapshot.angularVelZ * clampedTime
-        val rotation = Quaternionf().rotateZYX(
-            extrapolatedZRot.toRadians(),
-            extrapolatedYRot.toRadians(),
-            extrapolatedXRot.toRadians()
-        )
-        body.setPhysicsRotation(rotation.toBQuaternion())
+        kinematicStepper.step(body, snapshot, fixedDt)
     }
 
     fun onPhysicsTick(@Suppress("UNUSED_PARAMETER") entity: AbstractContraptionEntity) = onPhysicsTick()

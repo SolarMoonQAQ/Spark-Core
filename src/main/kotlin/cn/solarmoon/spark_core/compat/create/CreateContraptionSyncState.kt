@@ -1,7 +1,11 @@
 package cn.solarmoon.spark_core.compat.create
 
+import cn.solarmoon.spark_core.util.toRadians
 import com.simibubi.create.content.contraptions.Contraption
 import net.minecraft.world.phys.Vec3
+import org.joml.Quaternionf
+import kotlin.math.atan2
+import kotlin.math.sqrt
 
 /**
  * 跨线程传输的同步快照（不可变，用于 @Volatile 原子发布）
@@ -12,10 +16,12 @@ import net.minecraft.world.phys.Vec3
  * @property zRot 绕Z轴旋转（度，roll）
  * @property secondYRot 第二Y轴旋转（度，某些装置需要）
  * @property linearVelocity 线速度（方块/秒，世界坐标）
- * @property angularVelX X轴角速度（度/秒）
- * @property angularVelY Y轴角速度（度/秒）
- * @property angularVelZ Z轴角速度（度/秒）
+ * @property angularVelX X轴角速度（度/秒，世界坐标）
+ * @property angularVelY Y轴角速度（度/秒，世界坐标）
+ * @property angularVelZ Z轴角速度（度/秒，世界坐标）
  * @property nanoTime 快照时间戳（System.nanoTime）
+ * @property rotation 权威姿态四元数（世界坐标）
+ * @property angularVelocityRad 角速度向量（弧度/秒，世界坐标）
  */
 data class ContraptionSyncSnapshot(
     val position: Vec3,
@@ -27,7 +33,13 @@ data class ContraptionSyncSnapshot(
     val angularVelX: Float,
     val angularVelY: Float,
     val angularVelZ: Float,
-    val nanoTime: Long
+    val nanoTime: Long,
+    val rotation: Quaternionf = CreateContraptionSyncState.composeRotation(xRot, yRot, zRot, secondYRot),
+    val angularVelocityRad: Vec3 = Vec3(
+        Math.toRadians(angularVelX.toDouble()),
+        Math.toRadians(angularVelY.toDouble()),
+        Math.toRadians(angularVelZ.toDouble())
+    )
 )
 
 /**
@@ -50,6 +62,54 @@ class CreateContraptionSyncState {
             var wrapped = (deltaDeg + 180f) % 360f
             if (wrapped < 0f) wrapped += 360f
             return wrapped - 180f
+        }
+
+        /**
+         * 按 Create 的局部到世界旋转顺序合成权威四元数：
+         * `R_Y(secondYRotation) * R_Z(zRotation) * R_Y(yRotation) * R_X(xRotation)`。
+         */
+        fun composeRotation(
+            xRotDeg: Float,
+            yRotDeg: Float,
+            zRotDeg: Float,
+            secondYRotDeg: Float
+        ): Quaternionf = Quaternionf()
+            .rotateY(secondYRotDeg.toRadians())
+            .rotateZ(zRotDeg.toRadians())
+            .rotateY(yRotDeg.toRadians())
+            .rotateX(xRotDeg.toRadians())
+            .normalize()
+
+        /**
+         * 通过最短弧四元数差分计算世界空间角速度（弧度/秒）。
+         */
+        fun computeAngularVelocityRad(prev: Quaternionf, curr: Quaternionf, dtSeconds: Double): Vec3 {
+            if (dtSeconds <= 0.0) return Vec3.ZERO
+            val dq = Quaternionf(curr).mul(Quaternionf(prev).conjugate()).normalize()
+            if (dq.w < 0f) {
+                dq.set(-dq.x, -dq.y, -dq.z, -dq.w)
+            }
+            val sinHalf = sqrt((dq.x * dq.x + dq.y * dq.y + dq.z * dq.z).toDouble())
+            if (sinHalf <= 1.0e-6) return Vec3.ZERO
+            val angle = 2.0 * atan2(sinHalf, dq.w.toDouble())
+            val scale = angle / (sinHalf * dtSeconds)
+            return Vec3(dq.x * scale, dq.y * scale, dq.z * scale)
+        }
+
+        /**
+         * 在世界空间角速度作用下对姿态四元数进行积分（左乘）。
+         */
+        fun integrateWorldRotation(origin: Quaternionf, angularVelocityRad: Vec3, dtSeconds: Float): Quaternionf {
+            val speed = angularVelocityRad.length()
+            val angle = speed * dtSeconds.toDouble()
+            if (angle <= 1.0e-7) return Quaternionf(origin)
+            val dq = Quaternionf().fromAxisAngleRad(
+                (angularVelocityRad.x / speed).toFloat(),
+                (angularVelocityRad.y / speed).toFloat(),
+                (angularVelocityRad.z / speed).toFloat(),
+                angle.toFloat()
+            )
+            return dq.mul(origin).normalize()
         }
     }
 
@@ -95,6 +155,8 @@ class CreateContraptionSyncState {
         private set
     var lastSecondYRotation: Float = 0f
         private set
+
+    private var lastRotation: Quaternionf = Quaternionf()
 
     /**
      * 上次同步的时间戳（System.nanoTime），用于计算实际时间间隔。
@@ -163,21 +225,26 @@ class CreateContraptionSyncState {
     ) {
         val now = System.nanoTime()
 
+        val currentRotation = composeRotation(xRotation, yRotation, zRotation, secondYRotation)
+
         val velocity: Vec3
+        val angularVelocityRad: Vec3
         val angVelX: Float
         val angVelY: Float
         val angVelZ: Float
         if (!initialized) {
             initialized = true
             velocity = Vec3.ZERO
+            angularVelocityRad = Vec3.ZERO
             angVelX = 0f
             angVelY = 0f
             angVelZ = 0f
         } else {
             velocity = position.subtract(lastPosition).scale(1.0 / MC_TICK_SECONDS)
-            angVelX = wrapAngleDelta(xRotation - lastXRotation) / MC_TICK_SECONDS_F
-            angVelY = wrapAngleDelta(yRotation - lastYRotation) / MC_TICK_SECONDS_F
-            angVelZ = wrapAngleDelta(zRotation - lastZRotation) / MC_TICK_SECONDS_F
+            angularVelocityRad = computeAngularVelocityRad(lastRotation, currentRotation, MC_TICK_SECONDS)
+            angVelX = Math.toDegrees(angularVelocityRad.x).toFloat()
+            angVelY = Math.toDegrees(angularVelocityRad.y).toFloat()
+            angVelZ = Math.toDegrees(angularVelocityRad.z).toFloat()
         }
 
         lastPosition = position
@@ -185,6 +252,7 @@ class CreateContraptionSyncState {
         lastYRotation = yRotation
         lastZRotation = zRotation
         lastSecondYRotation = secondYRotation
+        lastRotation = currentRotation
         lastSyncNanoTime = now
 
         latestSnapshot = ContraptionSyncSnapshot(
@@ -197,7 +265,9 @@ class CreateContraptionSyncState {
             angularVelX = angVelX,
             angularVelY = angVelY,
             angularVelZ = angVelZ,
-            nanoTime = now
+            nanoTime = now,
+            rotation = Quaternionf(currentRotation),
+            angularVelocityRad = angularVelocityRad
         )
     }
 
@@ -211,6 +281,7 @@ class CreateContraptionSyncState {
         lastYRotation = 0f
         lastZRotation = 0f
         lastSecondYRotation = 0f
+        lastRotation = Quaternionf()
         lastSyncNanoTime = System.nanoTime()
         latestSnapshot = null
     }
