@@ -16,6 +16,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [particle_camera_distance_plan.md](已实现/particle_camera_distance_plan.md) | Spark-Core 2.1.4 由 ParticleMolangContext 读取发射器和粒子的相机距离。ParticleCameraDistanceTest 覆盖坐标、上下文隔离与着色表达式。 |
 | [chunk_height_index_plan.md](已实现/chunk_height_index_plan.md) | `ChunkHeightIndex` 提供 `hasSolidInRange` / `computeAndPut` / 增量 `updateSection`；`PhysicsChunkManager` 在 `onChunkLoaded`、`onBlockUpdated` 写入并在 `requestStep()` 消费预约，`SparkLevel` 暴露查询与预约 API，`SparkAttachments.CHUNK_SOLID_INTERVALS` 已存档。Phase 4 消费端在 Machine-Max，Phase 5 单测不在本仓 |
 | [section_fluid_index_plan.md](已实现/section_fluid_index_plan.md) | `SectionFluidIndex`、`FluidPhysicsData`、`FluidCollisionUtil` 齐备，流体索引经 `@Volatile fluidIndexRef` 独立于 `snapshotForCollision` 发布；`SparkFluidGameTest` 10 条覆盖纯流体 section、柱底边界与含水方块。Phase 4 的基准测量与可选位打包未做 |
 | [physics-thread-optimization-plan.md](已实现/physics-thread-optimization-plan.md) | `startAsyncBuild` / `startAsyncUpdate` 已把 `createPhysicsBody()`、`replaceCollisionSnapshot()` 移到 `terrainBuilderScope` 构建线程，`physicsBody`、`collisionShape`、`snapshotForCollision`、`buildState` 均加 `@Volatile`，物理线程只保留 `addCollisionObject()`（commit `ff09dabc`） |

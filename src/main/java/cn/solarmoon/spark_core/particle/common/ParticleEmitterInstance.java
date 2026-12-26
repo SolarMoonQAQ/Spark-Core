@@ -10,6 +10,7 @@ import cn.solarmoon.spark_core.particle.common.data.component.lifetime.EmitterLi
 import cn.solarmoon.spark_core.particle.common.data.component.lifetime.ParticleLifetimeEvents;
 import cn.solarmoon.spark_core.particle.common.data.component.motion.ParticleMotionCollision;
 import cn.solarmoon.spark_core.particle.common.data.event.EventNode;
+import cn.solarmoon.spark_core.animation.CameraHelper;
 import cn.solarmoon.spark_core.util.SparkMathKt;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
@@ -178,6 +179,8 @@ public class ParticleEmitterInstance {
 
         // 1b. 设置 Molang 环境的 Level 引用（供需要碰撞检测的组件使用）
         molang.setLevel(level);
+        molang.getContext().bindCamera(level != null && level.isClientSide()
+                ? CameraHelper.INSTANCE.getCameraPos() : null, transform);
 
         // 2. 绑定发射器 Molang 变量
         molang.bindEmitter(emitterAge, emitterLifetime, emitterRandoms);
@@ -214,6 +217,7 @@ public class ParticleEmitterInstance {
 
         // 6. 每个粒子更新 + 运动积分 + 过期检查
         updateParticles(buf, tickDt, level);
+        molang.getContext().clearParticlePosition();
 
         // 7. 统一标记死亡
         for (int idx : pendingDead) {
@@ -271,6 +275,8 @@ public class ParticleEmitterInstance {
                 sizeScale = 1f;
             }
             buf.setSizeScale(idx, sizeScale);
+            // 形状组件先写局部偏移。连续发射时每颗粒子有自己的插值出生位姿。
+            molang.getContext().bindParticlePosition(buf, idx, useTransform);
 
             // 立即绑定新粒子的 Molang 变量（age=0, lifetime=1.0 为默认占位值，
             // 后续 setMaxLifetime 和 onApply 会更新，此处主要是让随机数等变量可用）
@@ -302,6 +308,7 @@ public class ParticleEmitterInstance {
                 float oz = buf.getPosZ(idx);
                 Vector4f worldPos = useTransform.transform(new Vector4f(ox, oy, oz, 1.0f));
                 buf.setPos(idx, worldPos.x, worldPos.y, worldPos.z);
+                molang.getContext().bindParticlePosition(buf, idx, null);
 
                 // 速度方向也需要旋转到世界空间（w=0 跳过平移，仅应用旋转和缩放）
                 float vx = buf.getVelX(idx);
@@ -398,9 +405,11 @@ public class ParticleEmitterInstance {
     private void updateParticles(ParticleArray buf, float tickDt, Level level) {
         int n = buf.getCount();
         collisionStats.beginTick();
+        Matrix4f localToWorld = definition.getEmitterPreset().hasLocalPosition() ? transform : null;
 
         for (int i = 0; i < n; i++) {
             if (!buf.isAlive(i)) continue;
+            molang.getContext().bindParticlePosition(buf, i, localToWorld);
 
             // 过期检查
             if (buf.getAge(i) >= buf.getMaxLifetime(i)) {
