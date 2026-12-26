@@ -75,6 +75,16 @@ public interface ISoundSpreader {
     }
 
     /**
+     * 客户端每发出一个波面时采样一次，已传播的波面保留自己的音速。
+     *
+     * @param uuid 播放实例标识
+     * @return 当地音速（格/秒），非有限值或非正数按默认音速处理
+     */
+    default float getSoundSpeed(UUID uuid) {
+        return SoundSourcePoint.DEFAULT_SOUND_SPEED;
+    }
+
+    /**
      * 获取声源的实时音高（频率倍数）
      *
      * <p>音高值是一个乘数因子，用于调整声音的播放频率：</p>

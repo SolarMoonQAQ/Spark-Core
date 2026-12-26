@@ -25,6 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @OnlyIn(Dist.CLIENT)
 public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
+    // 集成服务端也从客户端进程进入。定点播放和生命周期控制都按逻辑端分派。
+    private final ServerSpreadingSoundPlayer server = new ServerSpreadingSoundPlayer();
 
     public static final RandomSource RANDOM = RandomSource.create();
 
@@ -43,14 +45,18 @@ public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
     }
 
     @Override
-    public void playSpreadingSoundFromPacket(Level level, UUID uuid, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop) {
-        var sound = new SpreadingSoundInstance(soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop);
+    public void playSpreadingSoundFromPacket(Level level, UUID uuid, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop, float soundSpeed) {
+        var sound = new SpreadingSoundInstance(soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop, soundSpeed);
         sound.setUUID(uuid);
         playSpreadingSound(sound);
     }
 
-    public UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop) {
-        var sound = new SpreadingSoundInstance(soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop);
+    @Override
+    public UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop, float soundSpeed) {
+        if (level instanceof net.minecraft.server.level.ServerLevel) {
+            return server.playSpreadingSound(level, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop, soundSpeed);
+        }
+        var sound = new SpreadingSoundInstance(soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop, soundSpeed);
         playSpreadingSound(sound);
         return sound.getUUID();
     }
@@ -97,12 +103,14 @@ public class ClientSpreadingSoundPlayer implements ISpreadingSoundPlayer {
 
     @Override
     public void fadeSound(Level level, UUID soundSource) {
-        fadeSound(soundSource);
+        if (level instanceof net.minecraft.server.level.ServerLevel) server.fadeSound(level, soundSource);
+        else fadeSound(soundSource);
     }
 
     @Override
     public void stopSound(Level level, UUID soundSource) {
-        stopSound(soundSource);
+        if (level instanceof net.minecraft.server.level.ServerLevel) server.stopSound(level, soundSource);
+        else stopSound(soundSource);
     }
 
     /** {@inheritDoc} */

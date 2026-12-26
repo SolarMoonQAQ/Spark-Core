@@ -16,6 +16,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [传播音效的逐波面音速](已实现/传播音效-逐波面音速.md) | `SoundSourcePoint` 冻结音速，定点载荷与动态采样由 `SoundSourcePointTest` 校验。 |
 | [particle_camera_distance_plan.md](已实现/particle_camera_distance_plan.md) | Spark-Core 2.1.4 由 ParticleMolangContext 读取发射器和粒子的相机距离。ParticleCameraDistanceTest 覆盖坐标、上下文隔离与着色表达式。 |
 | [chunk_height_index_plan.md](已实现/chunk_height_index_plan.md) | `ChunkHeightIndex` 提供 `hasSolidInRange` / `computeAndPut` / 增量 `updateSection`；`PhysicsChunkManager` 在 `onChunkLoaded`、`onBlockUpdated` 写入并在 `requestStep()` 消费预约，`SparkLevel` 暴露查询与预约 API，`SparkAttachments.CHUNK_SOLID_INTERVALS` 已存档。Phase 4 消费端在 Machine-Max，Phase 5 单测不在本仓 |
 | [section_fluid_index_plan.md](已实现/section_fluid_index_plan.md) | `SectionFluidIndex`、`FluidPhysicsData`、`FluidCollisionUtil` 齐备，流体索引经 `@Volatile fluidIndexRef` 独立于 `snapshotForCollision` 发布；`SparkFluidGameTest` 10 条覆盖纯流体 section、柱底边界与含水方块。Phase 4 的基准测量与可选位打包未做 |

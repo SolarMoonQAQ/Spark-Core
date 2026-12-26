@@ -24,8 +24,16 @@ public record SpreadingSoundPayload(
         float volume,
         int fadeIn,
         int fadeOut,
-        boolean loop
+        boolean loop,
+        float soundSpeed
 ) implements CustomPacketPayload {
+    /** 省略音速的定点播放使用库默认值。 */
+    public SpreadingSoundPayload(UUID uuid, SoundEvent soundEvent, SoundSource soundSource, Vec3 position,
+                                 Vec3 velocity, float pitch, float volume, int fadeIn, int fadeOut, boolean loop) {
+        this(uuid, soundEvent, soundSource, position, velocity, pitch, volume, fadeIn, fadeOut, loop,
+                cn.solarmoon.spark_core.sound.SoundSourcePoint.DEFAULT_SOUND_SPEED);
+    }
+
     public static final Type<SpreadingSoundPayload> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(SparkCore.MOD_ID, "play_spreading_sound_payload"));
     public static final StreamCodec<FriendlyByteBuf, SpreadingSoundPayload> STREAM_CODEC = new StreamCodec<>() {
         @Override
@@ -40,7 +48,8 @@ public record SpreadingSoundPayload(
             int fadeIn = buffer.readInt();
             int fadeOut = buffer.readInt();
             boolean loop = buffer.readBoolean();
-            return new SpreadingSoundPayload(uuid, soundEvent, soundSource, position, velocity, pitch, volume, fadeIn, fadeOut, loop);
+            return new SpreadingSoundPayload(uuid, soundEvent, soundSource, position, velocity, pitch, volume,
+                    fadeIn, fadeOut, loop, buffer.readFloat());
         }
 
         @Override
@@ -55,6 +64,7 @@ public record SpreadingSoundPayload(
             buffer.writeInt(value.fadeIn());
             buffer.writeInt(value.fadeOut());
             buffer.writeBoolean(value.loop());
+            buffer.writeFloat(value.soundSpeed());
         }
     };
 
@@ -75,7 +85,8 @@ public record SpreadingSoundPayload(
                 payload.volume(),
                 payload.fadeIn(),
                 payload.fadeOut(),
-                payload.loop()
+                payload.loop(),
+                payload.soundSpeed()
         ));
     }
 }

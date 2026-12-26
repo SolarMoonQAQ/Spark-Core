@@ -48,6 +48,7 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
 
     public boolean isPlaying = false;
     public Vec3 speed = Vec3.ZERO;
+    private SoundSourcePoint playbackPoint;
 
     // 淡入淡出相关
     private final int fadeInTicks;
@@ -70,6 +71,11 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
      * @param fadeOutTicks  声音淡出的时长，单位：tick
      */
     public SpreadingSoundInstance(SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeInTicks, int fadeOutTicks, boolean loop) {
+        this(soundEvent, soundType, position, speed, pitch, volume, fadeInTicks, fadeOutTicks, loop, SoundSourcePoint.DEFAULT_SOUND_SPEED);
+    }
+
+    /** 定点声源的全部波面以指定的当地音速（格/秒）传播。 */
+    public SpreadingSoundInstance(SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeInTicks, int fadeOutTicks, boolean loop, float soundSpeed) {
         super(SparkSounds.getCUSTOM_SOUND().get(), soundType, SoundInstance.createUnseededRandom());
         this.ISoundSpreader = null;
         this.attenuation = Attenuation.NONE;//衰减根据与听者的距离自动调整
@@ -86,8 +92,9 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
         this.fadeFactor = fadeProgress;
         this.looping = loop;
         // 创建初始声音点
-        SoundSourcePoint soundPoint = new SoundSourcePoint(position, speed, pitch, volume);
-        this.soundPoints.add(soundPoint);
+        this.speed = speed;
+        playbackPoint = new SoundSourcePoint(position, speed, pitch, volume, soundSpeed);
+        this.soundPoints.add(playbackPoint);
         // 初始化AABB
         updateAABB();
     }
@@ -106,22 +113,21 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
         this.ISoundSpreader = soundSpreader;
         this.attenuation = Attenuation.NONE;//衰减根据与听者的距离自动调整
         this.soundEvent = soundEvent;
-        var position = soundSpreader.getPosition(this.uuid);
-        this.x = position.x;
-        this.y = position.y;
-        this.z = position.z;
+        playbackPoint = SoundSourcePoint.capture(soundSpreader, uuid);
+        this.x = playbackPoint.getPosition().x;
+        this.y = playbackPoint.getPosition().y;
+        this.z = playbackPoint.getPosition().z;
         this.maxRange = soundEvent.getRange(1.0f);
-        this.pitch = soundSpreader.getPitch(this.uuid);
-        this.volume = soundSpreader.getVolume(this.uuid);
-        this.speed = soundSpreader.getSpeed(this.uuid);
+        this.pitch = playbackPoint.getPitch();
+        this.volume = playbackPoint.getVolume();
+        this.speed = playbackPoint.getSpeed();
         this.fadeInTicks = fadeInTicks;
         this.fadeOutTicks = fadeOutTicks;
         this.fadeProgress = (fadeInTicks > 0) ? 0 : 1; // 如果没有淡入，立即完成
         this.fadeFactor = fadeProgress;
         this.looping = loop;
         // 创建初始声音点
-        SoundSourcePoint soundPoint = new SoundSourcePoint(position, soundSpreader.getSpeed(this.uuid), this.pitch, this.volume);
-        this.soundPoints.add(soundPoint);
+        this.soundPoints.add(playbackPoint);
         // 初始化AABB
         updateAABB();
     }
@@ -144,38 +150,15 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
                 continue;
             }
 
-            // 计算传播速度并更新距离
-            float speed = getSoundSpeed(
-                    soundPoint.getPosition().scale(0.5)
-                            .add(Minecraft.getInstance().gameRenderer.getMainCamera().getPosition().scale(0.5)),
-                    Minecraft.getInstance().level);
-            soundPoint.setSpreadDistance(soundPoint.getSpreadDistance() + speed * 0.05f);
+            soundPoint.tick();
         }
 
         // 持续产生波面：循环声源（looping）或动态声源（ISoundSpreader），每tick生成一个新的波面
         // 非循环的静态声源仅使用构造函数中创建的初始波面，波面耗尽后由下方逻辑自动停止
         if (shouldGenerateNewPoints && (looping || ISoundSpreader != null)) {
-            Vec3 pointPos;
-            float pointPitch;
-            float pointVolume;
-            Vec3 pointSpeed;
-
-            if (ISoundSpreader != null) {
-                // 动态声源：从ISoundSpreader获取实时位置、速度、音高、音量
-                pointPos = ISoundSpreader.getPosition(this.uuid);
-                pointPitch = ISoundSpreader.getPitch(this.uuid);
-                pointVolume = ISoundSpreader.getVolume(this.uuid);
-                pointSpeed = ISoundSpreader.getSpeed(this.uuid);
-            } else {
-                // 循环静态声源：从当前位置持续发射波面
-                pointPos = new Vec3(x, y, z);
-                pointPitch = pitch;
-                pointVolume = volume;
-                pointSpeed = speed;
-            }
-
-            SoundSourcePoint newPoint = new SoundSourcePoint(pointPos, pointSpeed, pointPitch, pointVolume);
-            this.soundPoints.add(newPoint);
+            soundPoints.add(ISoundSpreader == null
+                    ? new SoundSourcePoint(new Vec3(x, y, z), speed, pitch, volume, playbackPoint.getSoundSpeed())
+                    : SoundSourcePoint.capture(ISoundSpreader, uuid));
             if (this.soundPoints.size() > MAX_SOUND_POINTS) {
                 this.soundPoints.removeFirst(); // 限制声源点数量
             }
@@ -252,7 +235,7 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
      */
     public void copySoundPointsFrom(SpreadingSoundInstance other) {
         this.soundPoints.clear();
-        this.soundPoints.addAll(other.soundPoints);
+        for (SoundSourcePoint point : other.soundPoints) this.soundPoints.add(point.copy());
         this.x = other.x;
         this.y = other.y;
         this.z = other.z;
@@ -324,6 +307,7 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
      * 应用指定的声源点属性到声音实例
      */
     public void applySoundPoint(SoundSourcePoint soundPoint) {
+        this.playbackPoint = soundPoint;
         this.x = soundPoint.getPosition().x;
         this.y = soundPoint.getPosition().y;
         this.z = soundPoint.getPosition().z;
@@ -450,9 +434,15 @@ public class SpreadingSoundInstance extends AbstractTickableSoundInstance {
         }
     }
 
+    /** 省略传播速度时的兼容查询。实例多普勒使用实际抵达的波面。 */
+    @Deprecated
     public static float getSoundSpeed(Vec3 position, ClientLevel level) {
-        //TODO:与高度挂钩，与介质挂钩，与维度设定挂钩
-        return 100f;
+        return SoundSourcePoint.DEFAULT_SOUND_SPEED;
+    }
+
+    /** 以当前抵达的波面计算多普勒，径向速度为格每秒。 */
+    public float dopplerFactor(float approachingSpeed) {
+        return playbackPoint.dopplerFactor(approachingSpeed);
     }
 
     public Vec3 getSpeed() {
