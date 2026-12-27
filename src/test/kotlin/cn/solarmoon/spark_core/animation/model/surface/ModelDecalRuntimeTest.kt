@@ -5,14 +5,20 @@ import cn.solarmoon.spark_core.animation.anim.StubAnimatable
 import cn.solarmoon.spark_core.animation.model.ModelIndex
 import cn.solarmoon.spark_core.animation.model.ModelInstance
 import cn.solarmoon.spark_core.animation.model.origin.*
+import cn.solarmoon.spark_core.animation.renderer.decal.DecalSprites
 import cn.solarmoon.spark_core.animation.renderer.decal.ModelDecalRenderer
 import cn.solarmoon.spark_core.animation.renderer.render
+import com.mojang.blaze3d.platform.NativeImage
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
 import net.minecraft.client.renderer.MultiBufferSource
 import net.minecraft.client.renderer.RenderType
+import net.minecraft.client.renderer.texture.SpriteContents
+import net.minecraft.client.renderer.texture.TextureAtlasSprite
+import net.minecraft.client.resources.metadata.animation.FrameSize
 import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.packs.resources.ResourceMetadata
 import net.minecraft.world.phys.Vec2
 import net.minecraft.world.phys.Vec3
 import org.joml.Matrix4d
@@ -116,6 +122,59 @@ class ModelDecalRuntimeTest {
     }
 
     @Test
+    fun `sprites share a segment and restitching changes UV without rebuilding the decal`() {
+        val model = install(bone("panel", plate(-1.0, 1.0)))
+        val id = UUID.randomUUID()
+        val spriteName = texture("decals/armor/decal_a")
+        val file = texture("textures/decals/armor/decal_a.png")
+        val first = model.addDecal(id, project(model, a.copy(texture = file)))
+        val other = a.copy(texture = texture("standalone"))
+        for (definition in listOf(b, other, a.copy(texture = spriteName))) model.addDecal(UUID.randomUUID(), project(model, definition))
+        val original = first.bones.single().mesh!!
+        val atlas = DecalSprites.ATLAS
+        val root = PoseStack()
+        val submitted = mutableListOf<RenderType>()
+        val vertices = Vertices()
+        val buffers = MultiBufferSource { type -> submitted.add(type); vertices }
+        val image = SpriteContents(spriteName, FrameSize(8, 16), NativeImage(8, 16, true), ResourceMetadata.EMPTY)
+        fun sprite(x: Int, y: Int) = object : TextureAtlasSprite(atlas, image, 32, 32, x, y) {}
+        try {
+            DecalSprites.replaceAtlas(atlas, mapOf(spriteName to sprite(0, 0), b.texture to sprite(16, 0)))
+            assertSame(DecalSprites.region(spriteName), DecalSprites.region(file))
+            val segments = mutableListOf<Int>()
+            ModelDecalRenderer.forEachMesh(model, model.decalValues(model.origin)!!, root.last(), -1, 1f, null) {
+                _, _, segment, _, _, _, _ -> segments.add(segment)
+            }
+            assertEquals(listOf(0, 0, 1, 2), segments)
+            ModelDecalRenderer.render(model, root, buffers, 0, 0, -1, 1f)
+            assertSame(submitted[0], submitted[1])
+            assertNotSame(submitted[1], submitted[2])
+            assertSame(submitted[0], submitted[3])
+            val size = original.triangleIndices.size
+            assertTrue(vertices.uv.take(size).all { it.x > 0 && it.x < .25f && it.y > 0 && it.y < .5f })
+            assertTrue(vertices.uv.drop(size).take(size).all { it.x > .5f && it.x < .75f })
+            assertTrue(vertices.uv.drop(2 * size).take(size).any { it.x == 1f })
+
+            val region = DecalSprites.region(file)
+            DecalSprites.replaceAtlas(atlas, mapOf(spriteName to sprite(24, 16)))
+            assertNotSame(region, DecalSprites.region(file))
+            assertSame(DecalSprites.region(spriteName), DecalSprites.region(file))
+            assertSame(original, model.getDecal(id)!!.bones.single().mesh)
+            assertEquals(atlas, DecalSprites.texture(file))
+            assertEquals(b.texture, DecalSprites.texture(b.texture))
+            vertices.uv.clear()
+            ModelDecalRenderer.render(model, root, buffers, 0, 0, -1, 1f)
+            assertTrue(vertices.uv.take(size).all { it.x > .75f && it.x < 1 && it.y > .5f && it.y < 1 })
+            DecalSprites.replaceAtlas(atlas, emptyMap())
+            assertEquals(file, DecalSprites.texture(file))
+            assertNull(DecalSprites.region(spriteName))
+        } finally {
+            DecalSprites.replaceAtlas(atlas, emptyMap())
+            image.close()
+        }
+    }
+
+    @Test
     fun `ordinary mesh submits independent fans for triangle quad and pentagon`() {
         val faces = listOf(
             face(-4.0, 0.0, -3.0, 0.0, -4.0, 1.0),
@@ -160,7 +219,8 @@ class ModelDecalRuntimeTest {
         var firstColor: List<Int>? = null
         override fun addVertex(x: Float, y: Float, z: Float) = apply { points.add(Vec3(x.toDouble(), y.toDouble(), z.toDouble())) }
         override fun setColor(r: Int, g: Int, b: Int, a: Int) = apply { if (firstColor == null) firstColor = listOf(r, g, b, a) }
-        override fun setUv(u: Float, v: Float) = this
+        val uv = mutableListOf<Vec2>()
+        override fun setUv(u: Float, v: Float) = apply { uv.add(Vec2(u, v)) }
         override fun setUv1(u: Int, v: Int) = this
         override fun setUv2(u: Int, v: Int) = this
         override fun setNormal(x: Float, y: Float, z: Float) = this

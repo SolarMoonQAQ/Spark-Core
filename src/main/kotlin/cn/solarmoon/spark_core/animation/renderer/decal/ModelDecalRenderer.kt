@@ -144,7 +144,7 @@ object ModelDecalRenderer {
         val decals = drawableDecals(model) ?: return
         val position = Vector3f()
         val direction = Vector3f()
-        forEachMesh(model, decals, root, color, partialTick, bones) { mesh, type, _, tint, transform, normal ->
+        forEachMesh(model, decals, root, color, partialTick, bones) { mesh, type, _, tint, transform, normal, region ->
             val buffer = buffers.getBuffer(type)
             for (index in mesh.triangleIndices) {
                 val vertex = mesh.vertices[index]
@@ -152,7 +152,8 @@ object ModelDecalRenderer {
                 val n = vertex.normalB
                 transform.transformPosition(p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), position)
                 normal.transform(n.x.toFloat(), n.y.toFloat(), n.z.toFloat(), direction).normalize()
-                buffer.addVertex(position.x, position.y, position.z, tint, vertex.u, vertex.v,
+                buffer.addVertex(position.x, position.y, position.z, tint,
+                    region?.u(vertex.u) ?: vertex.u, region?.v(vertex.v) ?: vertex.v,
                     packedOverlay, packedLight, direction.x, direction.y, direction.z)
             }
         }
@@ -173,7 +174,7 @@ object ModelDecalRenderer {
         color: Int,
         partialTick: Float,
         bones: Collection<OBone>?,
-        draw: (DecalMesh, RenderType, Int, Int, Matrix4f, Matrix3f) -> Unit
+        draw: (DecalMesh, RenderType, Int, Int, Matrix4f, Matrix3f, DecalSpriteRegion?) -> Unit
     ) {
         val pose = model.pose
         val origin = pose.sourceOrigin
@@ -182,7 +183,8 @@ object ModelDecalRenderer {
         var segment = -1
         var previousTexture: ResourceLocation? = null
         for (decal in decals) {
-            val texture = decal.origin.texture
+            val region = DecalSprites.region(decal.origin.texture)
+            val texture = region?.atlas ?: decal.origin.texture
             if (previousTexture != texture) {
                 segment++
                 previousTexture = texture
@@ -202,7 +204,7 @@ object ModelDecalRenderer {
                 root.pose().mul(transform, transform)
                 if (!transform.isFinite || !normal.isFinite) continue
 
-                draw(mesh, renderType(texture), segment, tint, transform, normal)
+                draw(mesh, renderType(texture), segment, tint, transform, normal, region)
             }
         }
     }

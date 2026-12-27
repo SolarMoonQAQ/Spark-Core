@@ -1,9 +1,11 @@
 package cn.solarmoon.spark_core.registry.client
 
+import cn.solarmoon.spark_core.animation.renderer.decal.DecalSprites
 import cn.solarmoon.spark_core.event.ItemInHandModelRegisterEvent
 import cn.solarmoon.spark_core.util.PerspectiveBakedModel
 import net.minecraft.client.resources.model.ModelResourceLocation
 import net.minecraft.core.registries.Registries
+import net.neoforged.bus.api.EventPriority
 import net.neoforged.bus.api.IEventBus
 import net.neoforged.fml.ModLoader
 import net.neoforged.neoforge.client.event.ModelEvent
@@ -34,6 +36,8 @@ object SparkModelRegister {
 
     @JvmStatic
     fun register(bus: IEventBus) {
+        bus.addListener(DecalSprites::registerAtlas)
+        bus.addListener(EventPriority.HIGHEST, DecalSprites::onStitched)
         bus.addListener(::onBaked)
         bus.addListener(::registerModels)
         bus.addListener(::reg)
