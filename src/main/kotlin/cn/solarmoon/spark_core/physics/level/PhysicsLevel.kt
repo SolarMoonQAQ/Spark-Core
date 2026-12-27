@@ -29,8 +29,12 @@ import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
 import net.neoforged.neoforge.common.NeoForge
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
@@ -64,6 +68,9 @@ abstract class PhysicsLevel(
     }
 
     val tps = baseStep * 20
+
+    /** 同步推进时，主线程等本轮结束再继续。物理世界仍由原线程持有。 */
+    open val lockstep: Boolean = false
 
     /** 当前动态步进次数 */
     @Volatile
@@ -112,9 +119,8 @@ abstract class PhysicsLevel(
     @Volatile
     override var tickCount: Int = 0
 
-    // 同步控制
-    private val physicsTickChannel = Channel<Unit>(Channel.CONFLATED)
-    private val stepCompletedChannel = Channel<Unit>(Channel.CONFLATED)
+    // 常规异步请求只传 null。同步请求自带完成通知，不能误收前一轮或重启前的信号。
+    private val physicsTickChannel = Channel<CompletableFuture<Unit>?>(Channel.CONFLATED)
 
     // 运行时数据
     private var snapshot: WorldSnapshot? = null
@@ -180,9 +186,32 @@ abstract class PhysicsLevel(
 
     suspend fun CoroutineScope.run() {
         while (isActive) {
-            physicsTickChannel.receive()
-            stepPhysics()
-            stepCompletedChannel.send(Unit)
+            completeRequest(physicsTickChannel.receive()) { stepPhysics() }
+        }
+    }
+
+    /** 物理线程异常既要通知等待者，也要进入原有的协程异常处理。 */
+    private inline fun completeRequest(done: CompletableFuture<Unit>?, action: () -> Unit) {
+        try {
+            action()
+            done?.complete(Unit)
+        } catch (error: Throwable) {
+            done?.completeExceptionally(error)
+            throw error
+        }
+    }
+
+    /** 只在同步模式等待。物理回调可向主线程排队，但不能反向等待主线程。 */
+    private inline fun dispatchPhysics(stage: String, submit: (CompletableFuture<Unit>?) -> Unit) {
+        val done = if (lockstep) CompletableFuture<Unit>() else null
+        submit(done)
+        if (done == null) return
+        try {
+            done.get(30, TimeUnit.SECONDS)
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        } catch (error: TimeoutException) {
+            throw IllegalStateException("$name $stage 超时，维度 ${mcLevel.dimension().location()}，物理步 $tickCount", error)
         }
     }
 
@@ -269,9 +298,8 @@ abstract class PhysicsLevel(
     }
 
     /**
-     * 在主线程每tick调用，向物理线程发送模拟请求（或多线程模式直接同步调用）。
-     * 多线程模式下物理线程接收到请求后会立刻模拟约1主线程tick时间的物理步进，
-     * 此时主线程会继续执行后续内容。单线程模式下直接同步执行。
+     * 维度主线程每 tick 请求一轮物理更新。单线程模式直接执行，多线程模式交给物理线程，
+     * 启用 [lockstep] 时等本轮所有子步和 POST 回调结束再返回。
      *
      * 上一次请求的步进如果还没跑完，本次请求整段作废：快照同步、[dynamicRepeat] 次步进与地形更新
      * 都不执行，只累加 [skippedRequests] / [consecutiveSkips] 并按冷却告警。这是唯一的掉步路径，
@@ -391,7 +419,7 @@ abstract class PhysicsLevel(
         } else {
             // 发请求前即视为占用，避免下一 tick 在工作线程尚未取走请求时再次同步快照。
             stateFlow.value = PhysicsLevelState.RUNNING
-            physicsTickChannel.trySend(Unit).getOrThrow()
+            dispatchPhysics("步进") { physicsTickChannel.trySend(it).getOrThrow() }
         }
     }
 
@@ -417,14 +445,15 @@ abstract class PhysicsLevel(
         PhysicsRigidBody.logger2.setLevel(java.util.logging.Level.WARNING) // 防止创建log刷屏
         New6Dof.logger2.setLevel(java.util.logging.Level.WARNING)
         SparkCore.LOGGER.info(
-            "启动物理线程：{}，线程数：{}/{}, threadSafe:{}, Debug:{}, doublePrecision:{}, singleThread:{}",
+            "启动物理线程：{}，线程数：{}/{}, threadSafe:{}, Debug:{}, doublePrecision:{}, singleThread:{}, lockstep:{}",
             name,
             Runtime.getRuntime().availableProcessors(),
             NativeLibrary.countThreads(),
             NativeLibrary.isThreadSafe(),
             NativeLibrary.isDebug(),
             NativeLibrary.isDoublePrecision(),
-            singleThreadMode
+            singleThreadMode,
+            lockstep
         )
 
         fun initialize() {
@@ -445,9 +474,12 @@ abstract class PhysicsLevel(
                 }
             }.asCoroutineDispatcher()
             dispatcher = executor
-            physicsJob = CoroutineScope(executor + CoroutineName(name) + CoroutineExceptionHandler(::handleException)).launch {
-                initialize()
-                run()
+            val scope = CoroutineScope(executor + CoroutineName(name) + CoroutineExceptionHandler(::handleException))
+            dispatchPhysics("初始化") { ready ->
+                physicsJob = scope.launch {
+                    completeRequest(ready) { initialize() }
+                    run()
+                }
             }
         }
     }
