@@ -16,6 +16,9 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [刚体接触点的双向摩擦验证](已实现/物理求解-接触点双向摩擦验证.md) | `ContactFrictionTest` 在双精度原生库上验证两行独立限幅、方向长度与自动选轴。 |
+| [传播音效的逐波面音速](已实现/传播音效-逐波面音速.md) | `SoundSourcePoint` 冻结音速，定点载荷与动态采样由 `SoundSourcePointTest` 校验。 |
+| [particle_camera_distance_plan.md](已实现/particle_camera_distance_plan.md) | NeoForge 已实现发射器和粒子的相机距离查询。Forge 保留源码和测试，粒子模块暂未编译。 |
 | [chunk_height_index_plan.md](已实现/chunk_height_index_plan.md) | `ChunkHeightIndex` 提供 `hasSolidInRange` / `computeAndPut` / 增量 `updateSection`；`PhysicsChunkManager` 在 `onChunkLoaded`、`onBlockUpdated` 写入并在 `requestStep()` 消费预约，`SparkLevel` 暴露查询与预约 API，`SparkAttachments.CHUNK_SOLID_INTERVALS` 已存档。Phase 4 消费端在 Machine-Max，Phase 5 单测不在本仓 |
 | [section_fluid_index_plan.md](已实现/section_fluid_index_plan.md) | `SectionFluidIndex`、`FluidPhysicsData`、`FluidCollisionUtil` 齐备，流体索引经 `@Volatile fluidIndexRef` 独立于 `snapshotForCollision` 发布；`SparkFluidGameTest` 10 条覆盖纯流体 section、柱底边界与含水方块。Phase 4 的基准测量与可选位打包未做 |
 | [physics-thread-optimization-plan.md](已实现/physics-thread-optimization-plan.md) | `startAsyncBuild` / `startAsyncUpdate` 已把 `createPhysicsBody()`、`replaceCollisionSnapshot()` 移到 `terrainBuilderScope` 构建线程，`physicsBody`、`collisionShape`、`snapshotForCollision`、`buildState` 均加 `@Volatile`，物理线程只保留 `addCollisionObject()`（commit `ff09dabc`） |
@@ -39,6 +42,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [Spark-Core 1.20.1 Forge 迁移](进行中/1.20.1-forge-port.md) | 记录上次同步的 NeoForge 提交、Forge 平台差异、停编模块和验收命令。 |
 | [physics_query_broadphase_plan.md](进行中/physics_query_broadphase_plan.md) | `WorldSnapshot` 已接入按碰撞组的数组粗筛，Machine-Max 已接入实体扫掠和爆炸判空；BVH 与实时世界粗筛未接入 |
 | [地形方块变更热路径优化建议.md](进行中/地形方块变更热路径优化建议.md) | 只有 S0 的等价优化落地（`ChunkHeightIndex.sectionHasSolidBlock` 直接读 section，消除逐 voxel `BlockPos` 分配）；S1 空态缓存、S2 `onBlocksUpdated` 批量入口、S3 字符串键替换均未实施，`PhysicsChunkManager.onBlockUpdated` 仍逐方块建 key 并跑 `contactTest` |
 | [kstatemachine_performance_analysis.md](进行中/kstatemachine_performance_analysis.md) | 已落地 §3.1 单遍扫描与 §4.1/§5.2 整树遍历剪枝（`BaseStateImpl.needsAfterTransitionComplete`，commit `a4647f52`）；§3.2–3.4 实测收益为 0 已回退，§5.1/§6 的 `AnimInstance.state` 缓存未做（仍是 `activeStates()` 计算属性） |

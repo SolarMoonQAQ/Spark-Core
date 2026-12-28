@@ -16,7 +16,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 将 {@link IAnimatable#variables} 适配为 Mocha {@link ObjectValue}。
+ * 将 {@link IAnimatable#getVariables()} 返回的变量表适配为 Mocha {@link ObjectValue}。
  * <p>
  * variable 的读写直接代理到 animatable 的变量 Map：
  * <ul>

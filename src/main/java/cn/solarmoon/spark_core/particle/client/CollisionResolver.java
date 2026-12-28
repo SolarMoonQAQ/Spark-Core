@@ -13,7 +13,7 @@ import java.util.List;
  * 粒子位移与方块碰撞扫掠。取代 {@code ParticleArray.integrateParticle()} 成为唯一的位置推进点。
  * <p>
  * 所有粒子速度单位为 方块/秒，tickDt 固定 0.05（ParticleVisualEffectRenderer）。
- * 仅在 (collFlags & COLL_ENABLED) != 0 且 Level 可用时执行扫掠，其余粒子走无碰撞快路径
+ * 仅在 {@code (collFlags & COLL_ENABLED) != 0} 且 Level 可用时执行扫掠，其余粒子走无碰撞快路径
  * （与旧 {@code integrateParticle} 逐位等价）。
  * <p>
  * 语义基线：Bedrock particle_effect v1.10.0 + 原版 {@code Particle.move} /
@@ -36,7 +36,7 @@ public final class CollisionResolver {
     public static final double MAX_MOVE_SQR = 10000.0;
 
     /**
-     * 裁剪判定阈值：原版 {@code Shapes.collide} 对 |desiredOffset| < 1.0E-7 的分量直接返回 0，
+     * 裁剪判定阈值。原版 {@code Shapes.collide} 对 {@code |desiredOffset| < 1.0E-7} 的分量直接返回 0，
      * 因此「返回值与输入不等」并不等价于「撞到了方块」，不能用浮点全等比较（会产生幻影碰撞）。
      */
     public static final double CLIP_EPSILON = 1.0E-7;
