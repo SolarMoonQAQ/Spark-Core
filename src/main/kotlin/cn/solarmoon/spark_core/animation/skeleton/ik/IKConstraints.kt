@@ -26,29 +26,38 @@ class IKConstraints private constructor(internal val groups: Array<Array<Relatio
     internal val orientation = groups.any { group -> group.any { it.angular || it.kind == Kind.SUPPORT } }
     internal val simple = groupCount == 1 && groups[0].all { it.point || it.rotation }
     internal val hasPoint = groups[0].any { it.point }
-    // 若各组在 A=B 有共同的完整位姿解，先尝试这个解，避免最低接触点换边导致的往返。
-    // 这只产生初值。允许域和最终评分仍由原始各组定义。
-    internal val poseSeed = !simple && position && orientation && groups.asList().flatMap { it.asList() }.let { rows ->
+
+    // 只有目标参考系本身满足各组等式时，才可以用完整位姿引导搜索。
+    // 若尚有自由转动，先解原任务，避免把参考系中任意选取的朝向变成隐藏的约束。
+    internal enum class PoseSeed { NONE, INITIAL, RETRY }
+    internal val poseSeed = classifyPoseSeed()
+    // 没有唯一完整位姿引导时，允许沿总残差下降的中间姿态继续求解。
+    internal val searchByResidual = groupCount > 1 && poseSeed != PoseSeed.INITIAL
+
+    private fun classifyPoseSeed(): PoseSeed {
+        if (simple || !position || !orientation) return PoseSeed.NONE
         var locked = 0
         var aligned = 0
         var twisted = 0
         var full = false
-        for (r in rows) {
-            if (r.lo != 0f || r.hi != 0f) return@let false
+        for (group in groups) for (r in group) {
+            if (r.lo != 0f || r.hi != 0f) return PoseSeed.NONE
             when (r.kind) {
                 Kind.LINE, Kind.RADIUS -> locked = locked or r.mask
                 Kind.SUPPORT -> if (kotlin.math.abs(r.points!!.minOf { it[r.mask.countTrailingZeroBits()] }) < EPS)
-                    locked = locked or r.mask else return@let false
+                    locked = locked or r.mask else return PoseSeed.NONE
                 Kind.ROTATION -> full = true
                 Kind.ANGLE -> {
-                    if (r.a != r.b) return@let false
+                    if (r.a != r.b) return PoseSeed.NONE
                     for (i in 0..2) if (kotlin.math.abs(r.a!![i]) == 1f) aligned = aligned or (1 shl i)
                 }
                 Kind.TWIST -> twisted = twisted or r.mask
             }
         }
-        locked == 7 && (full || (aligned and twisted) != 0)
+        if (locked != 7) return PoseSeed.NONE
+        return if (full || (aligned and twisted) != 0) PoseSeed.INITIAL else PoseSeed.RETRY
     }
+
     internal val lever = groups.maxOf { group -> group.maxOf { r -> r.points?.maxOf { it.length() } ?: 0f } }
     internal val capacity = maxOf(6, groups.sumOf { group -> group.sumOf { maxOf(3, it.points?.size ?: 0) } })
 

@@ -30,7 +30,10 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     /** 本步实际采用的迭代上限。未执行时为零。 */
     var iterationLimit = 0
         internal set
-    /** 本步是否采用上一个子步的关节修正作为迭代初值。 */
+    /**
+     * 本步是否从上一子步的局部修正继续迭代。该起点可以暂时违反高优先级约束，
+     * 最终输出仍从所有候选中按原约束优先级选取。
+     */
     var warmStarted = false
         internal set
     var fkEvaluations = 0

@@ -223,10 +223,17 @@ internal class IKSolveContext(
         if (!canWarmStart || reached() || !corrections.matches(this, chain, active, stepNumber)) return false
         start(chain, corrections)
         val before = bestScore
-        // 上一步预算不足时可能还远离目标。只要目标连续且实际 FK 优于本步初值，
-        // 就可以从这份局部修正继续。常规热启动要求归一化误差范数小于 5% 且至少减半。
-        val threshold = if (corrections.unfinished) before else minOf(before * sq(0.5f), sq(0.05f))
-        if (taskError() < threshold) consider(chain)
+        // 分层约束中，历史修正可能使第一组暂时越界，同时大幅降低总误差。
+        // 此时只借用它的搜索起点。consider 仍按优先级保存最优结果，包括原动画。
+        val explore = chain.rules.searchByResidual
+        val threshold = if (corrections.unfinished || explore) before else minOf(before * sq(0.5f), sq(0.05f))
+        if (taskError() < threshold) {
+            consider(chain)
+            if (explore) {
+                chain.result.warmStarted = true
+                return true
+            }
+        }
         restoreBest(chain)
         chain.result.warmStarted = bestScore < before
         if (chain.result.warmStarted && useDls && chain.rules.simple && chain.iterationBudget == null) {

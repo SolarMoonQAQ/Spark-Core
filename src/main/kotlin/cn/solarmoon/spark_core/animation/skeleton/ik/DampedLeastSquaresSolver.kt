@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.animation.skeleton.ik
 
 import cn.solarmoon.spark_core.animation.skeleton.Skeleton
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKConstraints.PoseSeed
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import kotlin.math.PI
@@ -48,20 +49,14 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
         }
         if (step.reached()) return
         val warm = step.tryWarmStart(chain)
+        val provisionalWarmStart = warm && !step.accepted && chain.rules.searchByResidual
         val limit = step.iterationLimit
-        if (chain.rules.poseSeed) {
-            // 先用相容位姿生成候选。给原始任务保留至少一轮解算。
-            refine(chain, step, min(6, limit-1), seed = true)
-            // 整体姿态不可达时，从最接近它的初值撤销违反高组的分量。
-            // 直接恢复最佳姿态可能回到高度恰巧达标、水平偏差却很大的原片。
-            if (!step.reached()) {
-                val miss = chain.geometry.firstMiss
-                if (miss < chain.rules.groupCount - 1) refine(chain, step, 6, maxGroup = miss)
-            }
+        if (chain.rules.poseSeed == PoseSeed.INITIAL) {
+            approachReference(chain, step, retry = false)
             step.restoreBest(chain)
             if (step.reached()) return
         }
-        refine(chain, step, 8)
+        refine(chain, step, 8, provisional = provisionalWarmStart)
         if (!chain.rules.simple) {
             step.restoreBest(chain)
             // 在局部曲率大或活动边界切换处，低组的一阶零空间步可能破坏高组。
@@ -74,12 +69,19 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
                 refine(chain, step, limit, maxGroup = prefix)
                 step.restoreBest(chain)
             }
+            if (chain.rules.poseSeed == PoseSeed.RETRY && !step.reached() && chain.result.iterations < limit) {
+                // 回到本步动画，沿相容参考位姿尝试另一条路径。全程共享预算和原任务的最优解。
+                step.start(chain)
+                approachReference(chain, step, retry = true)
+                if (!step.reached()) refine(chain, step, limit, provisional = true)
+                step.restoreBest(chain)
+            }
             if (chain.rules.hasPoint && !step.reached() && chain.standardSolver === TwoBoneSolver &&
                 chain.result.iterations < limit) {
                 step.start(chain)
                 step.limb.seed(chain)
                 step.restoreBest(chain)
-                refine(chain,step,limit)
+                refine(chain, step, limit)
             }
             return
         }
@@ -111,11 +113,21 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
         }
     }
 
+    private fun approachReference(chain: IKChain, step: IKSolveContext, retry: Boolean) {
+        // 为原任务留一轮。若参考系不可达，沿当前候选先修复最高优先级的未达标组。
+        val remaining = step.iterationLimit - chain.result.iterations
+        refine(chain, step, min(6, remaining - 1), seed = true)
+        if (step.reached()) return
+        val miss = chain.geometry.firstMiss
+        if (miss < chain.rules.groupCount - 1) refine(chain, step, 6, maxGroup = miss, provisional = retry)
+    }
+
     private fun refine(chain: IKChain, step: IKSolveContext, rounds: Int, seed: Boolean = false,
-                       maxGroup: Int = Int.MAX_VALUE) {
+                       maxGroup: Int = Int.MAX_VALUE, provisional: Boolean = false) {
         val position = step.settings.positionTolerance * sqrt(step.invLength2)
         val radius2 = 2.0 * if (step.useRotation) min(position, step.settings.rotationTolerance) else position
         var previous = step.consider(chain)
+        var offBest = provisional || previous != step.bestScore
         repeat(min(rounds, step.iterationLimit - chain.result.iterations)) {
             val reached = step.reached()
             val damping = 0.015 + 0.1 * min(1.0, sqrt(previous.toDouble()))
@@ -137,12 +149,18 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
             chain.result.iterations++
             var score = step.consider(chain)
             if (seed && step.reached()) return
-            if (!step.accepted && !seed && maxGroup != Int.MAX_VALUE && score < previous) {
-                // 前缀修复允许沿尚未超过最佳候选的方向继续，但最终只发布原始层级下的最佳解。
-                previous = score
-                return@repeat
-            }
+            // 试探点刚好修复了指定前缀，即便它暂时没获选，也能从这里接着求剩余各组。
+            if (provisional && chain.geometry.firstMiss > maxGroup) return
             if (!seed && !chain.rules.simple && !step.accepted) {
+                // 切向的一阶步可能因曲率偏离已满足的高组。允许继续降低总残差，
+                // 下一轮用真实姿态重建雅可比。未优于已存结果的试探不会发布或写进历史。
+                if (!reached && score < previous && (chain.rules.searchByResidual || maxGroup != Int.MAX_VALUE)) {
+                    previous = score
+                    offBest = true
+                    return@repeat
+                }
+                // 半步只能从求导时的姿态出发，不能把试探点的增量加到另一个历史最优解上。
+                if (offBest) return
                 step.restoreBest(chain)
                 apply(chain, step, scale * .5)
                 score = step.consider(chain)
@@ -151,6 +169,7 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
                     return
                 }
             }
+            offBest = false
             if (chain.rules.simple && !reached && !step.reached() && previous - score <= step.settings.minImprovement) return
             previous = score
         }
@@ -280,7 +299,7 @@ internal class DampedLeastSquaresSolver(skeleton: Skeleton, path: IntArray) : IK
             // 由高组位置容差约束二阶余项，下一轮按实际 FK 重建可用方向。
             var norm = 0.0
             for (j in start until rank) norm += solution[j-start]*solution[j-start]
-            val scale = if (start > 0 && chain.rules.hasPoint && !chain.rules.poseSeed && radius2 > 0 && norm > radius2)
+            val scale = if (start > 0 && chain.rules.hasPoint && chain.rules.poseSeed != PoseSeed.INITIAL && radius2 > 0 && norm > radius2)
                 sqrt(radius2/norm) else 1.0
             for (j in start until rank) {
                 for (k in 0 until count) delta[k] += basis[j][k]*solution[j-start]*scale

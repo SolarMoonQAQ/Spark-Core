@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.animation.skeleton.ik
 import cn.solarmoon.spark_core.animation.skeleton.*
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKConstraints.Axis.*
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKConstraints.Plane.XZ
+import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import org.junit.jupiter.api.Assertions.*
@@ -21,6 +22,63 @@ class IKConstraintsTest {
         rig.submit(chain,rules,zero,identity)
         rig.solve()
         return rig.result(chain)
+    }
+
+    @Test fun aCurvedPathMayLeaveTheFirstToleranceDuringSearchButNeverOnPublication() {
+        // 两个长度为 1 的铰接连杆。起点 (1,0) 到 (1,0.5) 的切向一步会暂时破坏 X。
+        val angle = (Math.PI / 3).toFloat()
+        fun hinge(q: Float) = JointDefinition.of(JointAxis(z, reference = q))
+        val arm = SkeletonInstance(Skeleton(listOf(
+            SkeletonNode("shoulder", joint = hinge(-angle)),
+            SkeletonNode("elbow", 0, hinge(2 * angle), Matrix4f().translation(1f, 0f, 0f))
+        )))
+        val link = arm.bind(SkeletonAnchor(1, Matrix4f().translation(1f, 0f, 0f)))
+        val rules = IKConstraints.builder().lock(X).then().lock(Y).build()
+        fun reach(rounds: Int, y: Float): IKSolveResult {
+            arm.beginStep()
+            link.iterationBudget = rounds
+            arm.submit(link, rules, Vector3f(1f, y, 0f), identity)
+            arm.solve()
+            return arm.result(link)
+        }
+
+        val one = reach(1, .5f)
+        assertEquals(1, one.iterations)
+        assertEquals(1, one.satisfiedPrefix())
+        assertTrue(reach(arm.settings.maxIterations, .5f).converged)
+        // 不可达时，低优先级的巨大改善也不能换掉 X 已经达标的候选。
+        val impossible = reach(arm.settings.maxIterations, 3f)
+        assertEquals(1, impossible.satisfiedPrefix())
+        assertTrue(impossible.linearViolation(0) <= arm.settings.positionTolerance)
+    }
+
+    @Test fun aWarmSearchCanStartOutsideAnAlreadySatisfiedFirstGroup() {
+        chain.warmStart = true
+        val task = IKConstraints.builder().lock(X).then().lock(Y).build()
+        fun move(x: Float, y: Float): IKSolveResult {
+            rig.beginStep()
+            rig.submit(chain, task, Vector3f(x, y, 0f), identity)
+            rig.solve()
+            return rig.result(chain)
+        }
+        assertTrue(move(.012f, 1.2f).converged)
+        // 原动画的 X 已在零点。沿用上次修正会使 X 暂时超差，但让 Y 更接近目标。
+        val result = move(0f, 1.21f)
+        assertTrue(result.warmStarted)
+        assertTrue(result.converged)
+        assertTrue(result.groupSatisfied(0))
+        assertEquals(1.21f, rig.pose.position(0).y, rig.settings.positionTolerance)
+    }
+
+    @Test fun freeTwistStaysWithTheInputEvenWhenTheReferenceFrameIsRotated() {
+        val grip = IKConstraints.builder().position().then().align(Y, Y).build()
+        val original = Quaternionf().rotateY(-.8f)
+        rig.beginStep()
+        rig.basePose.rotation(1).set(original)
+        rig.submit(chain, grip, x, Quaternionf().rotateY(1.4f))
+        rig.solve()
+        assertTrue(rig.result(chain).converged)
+        assertTrue(angle(original, rig.pose.rotation(1)) < 1e-5f)
     }
 
     @Test fun higherGroupCanDisplaceSatisfiedLowerGroupAndLowerCanUseSlack() {
