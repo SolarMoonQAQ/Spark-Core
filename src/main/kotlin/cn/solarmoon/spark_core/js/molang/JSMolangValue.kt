@@ -36,19 +36,21 @@ value class JSMolangValue(val value: String) {
 private val animIndex = AnimIndex(ModelIndex("entity", ResourceLocation.withDefaultNamespace("empty")), "empty")
 
 
-/** 纯数字常量缓存，跳过编译流程 */
+/** 数值常量直接复用。动态表达式仅缓存分类，每次仍在当前上下文求值。 */
 private object MolangConstantCache {
-    private val cache = ConcurrentHashMap<String, Double?>()
+    private val dynamic = Any()
+    private val cache = ConcurrentHashMap<String, Any>()
 
+    // 命中时直接查表，避免每次求值都为 computeIfAbsent 分配函数适配器。
     operator fun get(expr: String): Double? =
-        cache.computeIfAbsent(expr) { it.toDoubleOrNull() }
+        (cache[expr] ?: cache.computeIfAbsent(expr) { it.toDoubleOrNull() ?: dynamic }) as? Double
 }
 
 /** 从 AnimInstance 获取 IAnimatable 的上下文并设置动画时间 */
 @Suppress("UNCHECKED_CAST")
-private fun AnimInstance.toSparkContext(): SparkMolangContext<*> {
+private fun AnimInstance.toSparkContext(sampleTime: Float = sharedSampleTime): SparkMolangContext<*> {
     val ctx = holder.getMolangContext()
-    val animTime = time.toDouble() / tps.toDouble()
+    val animTime = expressionTime(sampleTime)
     (ctx as SparkMolangContext<IAnimatable<*>>).reset(holder, animTime)
     return ctx
 }
@@ -62,9 +64,11 @@ private fun IAnimatable<*>.toSparkContext(): SparkMolangContext<*> {
 
 // 返回 Double 的扩展函数
 @JvmName("evalAsDouble")
-fun JSMolangValue.evalAsDouble(anim: AnimInstance): Double {
+fun JSMolangValue.evalAsDouble(anim: AnimInstance): Double = evalAsDouble(anim, anim.sharedSampleTime)
+
+internal fun JSMolangValue.evalAsDouble(anim: AnimInstance, sampleTime: Float): Double {
     MolangConstantCache[value]?.let { return it }
-    val ctx = anim.toSparkContext()
+    val ctx = anim.toSparkContext(sampleTime)
     return MolangContextRegistry.compile(value, ctx).evaluate(ctx)
 }
 

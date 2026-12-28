@@ -43,19 +43,23 @@ data class OBoneAnimation @JvmOverloads constructor(
 
         var left = frames.next()
         // 分离关键帧在命中时取 pre，越过容差后才从 post 出发。
-        if (time - left.key < KEY_TIME_EPSILON) return left.value.pre.eval(anim)
-        var index = 0
+        if (time - left.key < KEY_TIME_EPSILON) return left.value.pre.eval(anim, time)
+        var previous = left.value
         while (frames.hasNext()) {
             val right = frames.next()
-            if (kotlin.math.abs(time - right.key) < KEY_TIME_EPSILON) return right.value.pre.eval(anim)
+            if (kotlin.math.abs(time - right.key) < KEY_TIME_EPSILON) return right.value.pre.eval(anim, time)
             if (time < right.key) {
                 val progress = (time - left.key) / (right.key - left.key)
-                return right.value.interpolation.lerp(progress, valueMap, index, anim)
+                // 一次遍历已找齐插值点，避免从表头再遍历四遍。
+                val following = if (frames.hasNext()) frames.next().value else right.value
+                return right.value.interpolation.interpolate(
+                    progress, previous, left.value, right.value, following, anim, time
+                )
             }
+            previous = left.value
             left = right
-            index++
         }
-        return left.value.post.eval(anim)
+        return left.value.post.eval(anim, time)
     }
 
     /**

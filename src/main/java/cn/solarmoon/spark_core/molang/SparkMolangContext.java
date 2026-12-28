@@ -114,4 +114,14 @@ public class SparkMolangContext<T extends IAnimatable<?>> extends MolangContext<
         Vec3 worldPos = entity.getRenderPosition(0);
         return CameraHelper.getCameraDistance(entity.getAnimLevel(), worldPos);
     }
+
+    /**
+     * 基岩版查询取动画体根节点，粒子上下文以发射器原点覆盖此方法。
+     *
+     * @return 相机直线距离（格），没有客户端动画体时为 0
+     */
+    @QueryBinding("distance_from_camera")
+    public double queryDistanceFromCamera() {
+        return queryCameraDistance();
+    }
 }

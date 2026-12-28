@@ -58,9 +58,10 @@ class AnimScalars {
     private fun accumulate(
         channels: MutableMap<String, Channel>, name: String, track: OScalarTrack, anim: AnimInstance, weight: Float
     ) {
-        val sample = track.sample(anim)
+        val time = if (channels === weights) anim.trackTime(name) else anim.sharedSampleTime
+        val sample = track.sample(anim, time)
         if (!sample.isFinite()) {
-            warnInvalid(name, anim.typedTime)
+            warnInvalid(name, time)
             return
         }
         val channel = channels.getOrPut(name) { Channel() }

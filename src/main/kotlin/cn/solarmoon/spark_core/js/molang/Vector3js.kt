@@ -12,15 +12,21 @@ data class Vector3js(
     val isUniform: Boolean = (x == y && y == z)
 ) {
 
-    fun eval(anim: AnimInstance): Vector3f {
+    /** 加载期识别常量，线性插值可跳过未使用的纯数字控制点。 */
+    internal val numeric = x.value.toDoubleOrNull() != null &&
+            (isUniform || y.value.toDoubleOrNull() != null && z.value.toDoubleOrNull() != null)
+
+    fun eval(anim: AnimInstance): Vector3f = eval(anim, anim.sharedSampleTime)
+
+    internal fun eval(anim: AnimInstance, time: Float): Vector3f {
         if (isUniform) { // TODO: 虽然节约了性能，但是三个表达式均相同，然而执行结果可能不同（如随机）时怎么办？
-            val value = x.evalAsDouble(anim).toFloat()
+            val value = x.evalAsDouble(anim, time).toFloat()
             return Vector3f(value, value, value)
         }
 
-        val x = x.evalAsDouble(anim)
-        val y = y.evalAsDouble(anim)
-        val z = z.evalAsDouble(anim)
+        val x = x.evalAsDouble(anim, time)
+        val y = y.evalAsDouble(anim, time)
+        val z = z.evalAsDouble(anim, time)
         return Vector3f(x.toFloat(), y.toFloat(), z.toFloat())
     }
 

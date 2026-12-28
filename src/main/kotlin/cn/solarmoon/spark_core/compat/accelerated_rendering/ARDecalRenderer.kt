@@ -4,6 +4,8 @@ import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.animation.model.ModelInstance
 import cn.solarmoon.spark_core.animation.model.origin.OBone
 import cn.solarmoon.spark_core.animation.model.surface.DecalMesh
+import cn.solarmoon.spark_core.animation.renderer.decal.DecalSpriteRegion
+import cn.solarmoon.spark_core.animation.renderer.decal.DecalSprites
 import cn.solarmoon.spark_core.animation.renderer.decal.ModelDecalRenderer
 import com.github.argon4w.acceleratedrendering.core.CoreBuffers
 import com.github.argon4w.acceleratedrendering.core.CoreFeature
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit
 internal object ARDecalRenderer {
     private class BakedMesh(
         val layout: VertexLayout,
+        val region: DecalSpriteRegion?,
         val buffer: ByteBufferBuilder,
         val result: ByteBufferBuilder.Result,
         val mesh: ClientMesh
@@ -71,17 +74,19 @@ internal object ARDecalRenderer {
         if (decals.isEmpty()) return true
         val firstLayer = base.layerKey.layer() + 1
         // 同一贴花 RenderType 工厂只换纹理；资格、顶点布局和是否保序不随纹理变化。
-        val probe = CoreBuffers.CORE.getBuffer(ModelDecalRenderer.renderType(decals.first().origin.texture),
+        val probe = CoreBuffers.CORE.getBuffer(ModelDecalRenderer.renderType(DecalSprites.texture(decals.first().origin.texture)),
             {}, {}, firstLayer) ?: return false
         val culling = probe.cullingProgramDispatcher
         if (culling !== PassThroughCullingProgramDispatcher.TRIANGLE &&
             culling !== EmptyCullingProgramDispatcher.INSTANCE) return false
 
-        ModelDecalRenderer.forEachMesh(model, decals, root, color, partialTick, bones) { mesh, type, segment, tint, transform, normal ->
+        ModelDecalRenderer.forEachMesh(model, decals, root, color, partialTick, bones) { mesh, type, segment, tint, transform, normal, region ->
             // 直接传层号；1.0.11 的普通 BufferBuilder 可能沿用第一次关联的 AR 层。
             val target = CoreBuffers.CORE.getBuffer(type, {}, {}, firstLayer + segment)
             val cached = meshes.getIfPresent(mesh)
-            val baked = if (cached?.layout === target.layout) cached else bake(mesh, target.layout)
+            // 图集重排时原投影网格可能未变，烘焙 UV 必须对应本次拼接的图块。
+            val baked = if (cached?.layout === target.layout && cached.region === region) cached
+                else bake(mesh, target.layout, region)
             target.beginTransform(transform, normal)
             try {
                 baked.mesh.write(target, tint, light, overlay)
@@ -94,18 +99,19 @@ internal object ARDecalRenderer {
         return true
     }
 
-    private fun bake(mesh: DecalMesh, layout: VertexLayout): BakedMesh {
+    private fun bake(mesh: DecalMesh, layout: VertexLayout, region: DecalSpriteRegion?): BakedMesh {
         val collector = SimpleMeshCollector(layout)
         try {
             for (index in mesh.triangleIndices) {
                 val vertex = mesh.vertices[index]
                 val p = vertex.positionB
                 val n = vertex.normalB
-                collector.addVertex(p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), -1, vertex.u, vertex.v,
+                collector.addVertex(p.x.toFloat(), p.y.toFloat(), p.z.toFloat(), -1,
+                    region?.u(vertex.u) ?: vertex.u, region?.v(vertex.v) ?: vertex.v,
                     0, 0, n.x.toFloat(), n.y.toFloat(), n.z.toFloat())
             }
             val result = checkNotNull(collector.buffer.build()) { "贴花网格没有三角形" }
-            val baked = BakedMesh(layout, collector.buffer, result,
+            val baked = BakedMesh(layout, region, collector.buffer, result,
                 ClientMesh(mesh.triangleIndices.size, result.byteBuffer()))
             SparkCore.LOGGER.debug("AR 贴花烘焙：{} 个顶点", mesh.triangleIndices.size)
             return baked

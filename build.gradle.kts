@@ -204,7 +204,11 @@ sourceSets {
                 "cn/solarmoon/spark_core/particle/**",
                 "cn/solarmoon/spark_core/interop/**"
             )
-            exclude("cn/solarmoon/spark_core/molang/MolangParserPrecedenceTest.java")
+            // 这两个测试依赖暂未编译的动画 MoLang 上下文，保留通用解析器和运行时测试。
+            exclude(
+                "cn/solarmoon/spark_core/molang/MolangParserPrecedenceTest.java",
+                "cn/solarmoon/spark_core/molang/MolangContextRegistryTest.java"
+            )
         }
     }
 }
