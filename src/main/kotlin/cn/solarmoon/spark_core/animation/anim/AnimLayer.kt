@@ -79,7 +79,7 @@ class AnimLayer {
             val boneData = it.origin.getBoneAnimation(boneName) ?: return@forEach
             if (!boneData.hasTransform) return@forEach
             val w = it.currentWeight
-            val time = it.typedTime
+            val time = it.trackTime(boneName)
             pos.add(boneData.getAnimPosAt(time, it).mul(w))
             scaleDelta.add(boneData.getAnimScaleAt(time, it).mul(w)).sub(tmpScaleSub.set(w, w, w))
 
@@ -97,7 +97,7 @@ class AnimLayer {
         // 层内分母 = 含该骨骼的参与实例权重和（不再是「全部实例权重和」）。
         // 进度由 AnimController 取用的层权重 [getBoneWeight] 用同一个和承担，故不与层内归一互相抵消。
         if (participatingWeight <= 0f) {
-            return KeyAnimData()
+            return KeyAnimData.IDENTITY
         }
         pos.div(participatingWeight)
         return KeyAnimData(

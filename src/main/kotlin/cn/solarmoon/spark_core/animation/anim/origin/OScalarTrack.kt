@@ -17,21 +17,22 @@ class OScalarTrack private constructor(private val keys: List<Key>) {
     private data class Value(val pre: JSMolangValue, val post: JSMolangValue)
 
     /** 使用片段折回后的时间。即使只有一个关键帧，其表达式也要按当前实例重新求值。 */
-    fun sample(anim: AnimInstance): Float {
-        val time = anim.typedTime
+    fun sample(anim: AnimInstance): Float = sample(anim, anim.sharedSampleTime)
+
+    fun sample(anim: AnimInstance, time: Float): Float {
         if (!time.isFinite()) return Float.NaN
         val index = keys.binarySearchBy(time) { it.time }
-        if (index >= 0) return keys[index].value.pre.evalAsDouble(anim).toFloat()
+        if (index >= 0) return keys[index].value.pre.evalAsDouble(anim, time).toFloat()
         val next = -index - 1
-        if (next == 0) return keys.first().value.pre.evalAsDouble(anim).toFloat()
+        if (next == 0) return keys.first().value.pre.evalAsDouble(anim, time).toFloat()
         val left = keys[next - 1]
-        if (time - left.time < OBoneAnimation.KEY_TIME_EPSILON) return left.value.pre.evalAsDouble(anim).toFloat()
-        if (next == keys.size) return left.value.post.evalAsDouble(anim).toFloat()
+        if (time - left.time < OBoneAnimation.KEY_TIME_EPSILON) return left.value.pre.evalAsDouble(anim, time).toFloat()
+        if (next == keys.size) return left.value.post.evalAsDouble(anim, time).toFloat()
         val right = keys[next]
-        if (right.time - time < OBoneAnimation.KEY_TIME_EPSILON) return right.value.pre.evalAsDouble(anim).toFloat()
+        if (right.time - time < OBoneAnimation.KEY_TIME_EPSILON) return right.value.pre.evalAsDouble(anim, time).toFloat()
         val t = (time.toDouble() - left.time) / (right.time.toDouble() - left.time)
-        val from = left.value.post.evalAsDouble(anim)
-        val to = right.value.pre.evalAsDouble(anim)
+        val from = left.value.post.evalAsDouble(anim, time)
+        val to = right.value.pre.evalAsDouble(anim, time)
         return (from + (to - from) * t).toFloat()
     }
 

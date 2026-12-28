@@ -210,9 +210,11 @@ class AnimController(
         val pos = tmpPos.zero()
         val rot = tmpRot.identity()
         val scale = tmpScale.set(1f, 1f, 1f)
+        var contributed = false
         layers.values.forEach { layer ->
             val weight = layer.getBoneWeight(boneName).toDouble()
             if (weight == 0.0) return@forEach // 先查 HashSet.contains，无动画则跳过昂贵的 blendBone
+            contributed = true
             val boneTransform = layer.blendBone(boneName)
             when(layer.blendMode) {
                 BlendMode.OVERRIDE -> {
@@ -228,6 +230,7 @@ class AnimController(
                 }
             }
         }
+        if (!contributed) return KeyAnimData.IDENTITY
         return KeyAnimData(pos.toVec3(), rot.toEuler().toVec3(), scale.toVec3())
     }
 

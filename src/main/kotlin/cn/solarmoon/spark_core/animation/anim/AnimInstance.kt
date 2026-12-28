@@ -85,6 +85,59 @@ class AnimInstance(
             Loop.HOLD_ON_LAST_FRAME -> time
         }
 
+    // 绑定时复制轨道归属，物理步内仅读取调用方持有的组时间表。映射随实例走，允许交叉淡化。
+    private var trackGroups: Map<String, Int> = emptyMap()
+    private var groupSeconds: FloatArray? = null
+    internal val hasTrackTimes get() = groupSeconds != null
+
+    /**
+     * 可选的轨道取时。调用方在物理线程、求值开始前更新 [seconds]，直至本步结束保持不变。
+     * [groups] 的键为原片骨骼名，值为时间表下标。未分组的骨骼及命名曲线使用共享时间。
+     * 时间单位为秒，允许跨周期。绑定和采样都不推进播放或触发事件。
+     */
+    fun bindTrackTimes(groups: Map<String, Int>, seconds: FloatArray) {
+        require(groups.values.all { it in seconds.indices }) { "Track time group out of bounds" }
+        trackGroups = groups.toMap()
+        val firstBinding = groupSeconds == null
+        groupSeconds = seconds
+        if (firstBinding && time != 0f && time.isFinite()) seek(time)
+    }
+
+    fun clearTrackTimes() {
+        if (groupSeconds == null) return
+        groupSeconds = null
+        trackGroups = emptyMap()
+        for (notify in notifies) notify.seek(this)
+    }
+
+    /** 显式寻址。只移动播放和通知游标，不重放跳过的时间区间。 */
+    fun seek(seconds: Float) {
+        require(seconds.isFinite())
+        time = seconds
+        for (notify in notifies) notify.seek(this)
+    }
+
+    /** 位移、旋转、缩放和同名 IK 权重共用此取时。非有限组时间退回共享时钟。 */
+    fun trackTime(boneName: String): Float {
+        val table = groupSeconds ?: return typedTime
+        val index = trackGroups[boneName] ?: return sharedSampleTime
+        return if (table[index].isFinite()) clipTime(table[index]) else sharedSampleTime
+    }
+
+    internal val sharedSampleTime get() = if (groupSeconds == null) typedTime else clipTime(time)
+
+    private fun clipTime(seconds: Float): Float {
+        val length = origin.animationLength
+        if (!(length > 0f) || !seconds.isFinite()) return 0f
+        if (origin.loop != Loop.TRUE) return seconds.coerceIn(0f, length)
+        val local = seconds % length
+        return if (local < 0f) local + length else local
+    }
+
+    /** 旧播放器的表达式时间保留原换算。映射路径的插值和表达式都已使用片段内秒数。 */
+    internal fun expressionTime(sampleTime: Float): Double =
+        if (groupSeconds == null) time.toDouble() / tps else sampleTime.toDouble()
+
     val tps
         get() = if (holder.animLevel != null) {
             holder.animLevel!!.physicsLevel.tps

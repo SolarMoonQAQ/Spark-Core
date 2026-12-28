@@ -46,9 +46,9 @@ private object MolangConstantCache {
 
 /** 从 AnimInstance 获取 IAnimatable 的上下文并设置动画时间 */
 @Suppress("UNCHECKED_CAST")
-private fun AnimInstance.toSparkContext(): SparkMolangContext<*> {
+private fun AnimInstance.toSparkContext(sampleTime: Float = sharedSampleTime): SparkMolangContext<*> {
     val ctx = holder.getMolangContext()
-    val animTime = time.toDouble() / tps.toDouble()
+    val animTime = expressionTime(sampleTime)
     (ctx as SparkMolangContext<IAnimatable<*>>).reset(holder, animTime)
     return ctx
 }
@@ -62,9 +62,11 @@ private fun IAnimatable<*>.toSparkContext(): SparkMolangContext<*> {
 
 // 返回 Double 的扩展函数
 @JvmName("evalAsDouble")
-fun JSMolangValue.evalAsDouble(anim: AnimInstance): Double {
+fun JSMolangValue.evalAsDouble(anim: AnimInstance): Double = evalAsDouble(anim, anim.sharedSampleTime)
+
+internal fun JSMolangValue.evalAsDouble(anim: AnimInstance, sampleTime: Float): Double {
     MolangConstantCache[value]?.let { return it }
-    val ctx = anim.toSparkContext()
+    val ctx = anim.toSparkContext(sampleTime)
     return MolangContextRegistry.compile(value, ctx).evaluate(ctx)
 }
 
