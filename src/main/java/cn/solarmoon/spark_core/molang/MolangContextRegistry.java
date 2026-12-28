@@ -40,14 +40,16 @@ public final class MolangContextRegistry {
     /** 引擎缓存: 上下文子类 → MochaEngine */
     private static final ConcurrentMap<Class<?>, MochaEngine<?>> ENGINES = new ConcurrentHashMap<>();
 
-    /** 表达式缓存键 — 按上下文类型和表达式字符串去重 */
-    private record CacheKey(Class<?> contextClass, String expression) {}
+    /** 按上下文类型分表，命中时直接用表达式原文查找。 */
+    private static final class ExpressionCache<T> extends ClassValue<ConcurrentMap<String, T>> {
+        @Override
+        protected ConcurrentMap<String, T> computeValue(Class<?> type) {
+            return new ConcurrentHashMap<>();
+        }
+    }
 
-    /** MolangExpression 缓存: (ctxClass, expr) → 编译后的表达式 */
-    private static final ConcurrentMap<CacheKey, MolangExpression> EXPR_CACHE = new ConcurrentHashMap<>();
-
-    /** MolangStringExpression 缓存 */
-    private static final ConcurrentMap<CacheKey, MolangStringExpression> STR_EXPR_CACHE = new ConcurrentHashMap<>();
+    private static final ExpressionCache<MolangExpression> EXPR_CACHE = new ExpressionCache<>();
+    private static final ExpressionCache<MolangStringExpression> STR_EXPR_CACHE = new ExpressionCache<>();
 
     /** 全局 scope 引用，用于复制绑定到新引擎 */
     private static volatile Scope globalScope;
@@ -110,11 +112,11 @@ public final class MolangContextRegistry {
      * @return 编译后的表达式
      */
     public static MolangExpression compile(String expr, SparkMolangContext<?> context) {
-        CacheKey key = new CacheKey(context.getClass(), expr);
-        return EXPR_CACHE.computeIfAbsent(key, k -> {
-            MochaEngine<?> engine = getOrCreateEngine(k.contextClass());
-            return engine.compile(k.expression(), MolangExpression.class);
-        });
+        Class<?> type = context.getClass();
+        var cache = EXPR_CACHE.get(type);
+        MolangExpression compiled = cache.get(expr);
+        if (compiled != null) return compiled;
+        return cache.computeIfAbsent(expr, key -> getOrCreateEngine(type).compile(key, MolangExpression.class));
     }
 
     /**
@@ -122,11 +124,11 @@ public final class MolangContextRegistry {
      * 结果按 (contextClass, expression) 自动缓存。
      */
     public static MolangStringExpression compileString(String expr, SparkMolangContext<?> context) {
-        CacheKey key = new CacheKey(context.getClass(), expr);
-        return STR_EXPR_CACHE.computeIfAbsent(key, k -> {
-            MochaEngine<?> engine = getOrCreateEngine(k.contextClass());
-            return engine.compile(k.expression(), MolangStringExpression.class);
-        });
+        Class<?> type = context.getClass();
+        var cache = STR_EXPR_CACHE.get(type);
+        MolangStringExpression compiled = cache.get(expr);
+        if (compiled != null) return compiled;
+        return cache.computeIfAbsent(expr, key -> getOrCreateEngine(type).compile(key, MolangStringExpression.class));
     }
 
     /**
