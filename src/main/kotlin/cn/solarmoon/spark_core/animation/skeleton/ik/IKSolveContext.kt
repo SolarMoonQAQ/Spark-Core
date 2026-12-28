@@ -38,7 +38,7 @@ internal class IKSolveContext(
     val contributions = IntArray(skeleton.size)
     private val referenced = BooleanArray(skeleton.size)
     private val active = IntArray(skeleton.size)
-    private val penalty = FloatArray(skeleton.size)
+    private val participation = FloatArray(skeleton.size)
     private val best = SkeletonPose(skeleton)
     private val anchor = Matrix4f()
     private val v = Vector3f()
@@ -49,6 +49,11 @@ internal class IKSolveContext(
     val orientation = Quaternionf()
     val tip = Vector3f()
     val rotation = Quaternionf()
+    private lateinit var task: IKChain
+    var anchorScale = 1f
+        private set
+    var accepted = false
+        private set
     var usePosition = false
         private set
     var useRotation = false
@@ -57,7 +62,6 @@ internal class IKSolveContext(
         private set
     var bestScore = Float.POSITIVE_INFINITY
         private set
-    private var bestPole = -1f
     private var bestDeviation = Float.POSITIVE_INFINITY
     private var bestReached = false
     val axis = AxisStep(this)
@@ -87,22 +91,23 @@ internal class IKSolveContext(
             result.status = IKStatus.INVALID_INPUT
             return
         }
-        usePosition = chain.positionWeight > 0f
-        useRotation = chain.rotationWeight > 0f
+        task = chain
+        usePosition = chain.influence > 0f && chain.rules.position
+        useRotation = chain.influence > 0f && chain.rules.orientation
         if (!usePosition && !useRotation) return
         val issue = prepare(chain)
         if (issue != null) {
             result.status = issue
-            if (issue == IKStatus.NO_DOF) measure(chain)
+            if (issue == IKStatus.NO_DOF) {
+                measure(chain)
+                if (reached()) result.status = IKStatus.CONVERGED
+            }
             return
         }
         bestScore = Float.POSITIVE_INFINITY
-        bestPole = -1f
         bestDeviation = Float.POSITIVE_INFINITY
         bestReached = false
-        // 中断后，之前的弯曲面也不应影响新一次伸手。
-        if (chain.bendStep != stepNumber - 1) chain.previousBend.zero()
-        val budget = chain.iterationBudget ?: if (useDls) 6 else settings.maxIterations
+        val budget = chain.iterationBudget ?: if (useDls && chain.rules.simple) 6 else settings.maxIterations
         iterationLimit = minOf(budget, settings.maxIterations)
         start(chain)
         val initialScore = consider(chain)
@@ -120,10 +125,6 @@ internal class IKSolveContext(
             result.iterations >= iterationLimit -> IKStatus.ITERATION_LIMIT
             else -> IKStatus.STALLED
         }
-        if (chain.standardSolver === TwoBoneSolver && usePosition) {
-            limb.remember(chain)
-            chain.bendStep = stepNumber
-        }
         // DLS 到达预算后，即使这一步只有一轮，也允许继续改进已有解。
         // 旧 CCD 仍只允许续用一次未达标的冷启动候选，防止漂移。
         val save = if (useDls) {
@@ -132,8 +133,7 @@ internal class IKSolveContext(
             (result.converged || !result.warmStarted) && (result.iterations > 1 || result.warmStarted)
         }
         if (canWarmStart && save) {
-            val corrections = chain.corrections ?: IKCorrections(chain, skeleton).also { chain.corrections = it }
-            corrections.record(this, chain, active, stepNumber)
+            chain.corrections.record(this, chain, active, stepNumber)
         }
         for (i in chain.ancestry) referenced[i] = true
         for (i in chain.path) contributions[i] = active[i]
@@ -165,22 +165,24 @@ internal class IKSolveContext(
         }
         sample(chain)
         if (!tip.isFinite || !rotation.isFinite) return IKStatus.INVALID_INPUT
-        if (usePosition) goal.set(tip).lerp(chain.targetPosition, chain.positionWeight)
-        if (useRotation) orientation.set(rotation).slerp(chain.targetRotation, chain.rotationWeight).normalize()
-
-        // 保留解析单关节、显式 pole 和带动画偏好代价的原有分支选择。
-        canWarmStart = chain.warmStart && !chain.hasPole && chain.strategy != IKStrategy.SINGLE
-        useDls = chain.strategy == IKStrategy.DLS && !chain.hasPole && usePosition &&
+        goal.set(chain.targetPosition)
+        orientation.set(chain.targetRotation)
+        if (chain.influence < 1f) {
+            if (usePosition) goal.set(tip).lerp(chain.targetPosition, chain.influence)
+            if (useRotation) orientation.set(rotation).slerp(chain.targetRotation, chain.influence).normalize()
+        }
+        canWarmStart = chain.warmStart
+        useDls = !chain.rules.simple || chain.strategy == IKStrategy.DLS &&
             (useRotation || !chain.analyticPosition)
         // 末端自身的原地旋转只参与朝向。保留有下游杠杆的同枢轴扭转关节。
         var length = 0f
-        var any = false
+        var writableNodes = 0
         u.set(tip)
         for (k in chain.path.indices.reversed()) {
             val i = chain.path[k]
             if (!weights[i].isFinite()) return IKStatus.INVALID_INPUT
             val weight = weights[i].coerceIn(0f, 1f)
-            penalty[i] = (1f - weight) / max(weight, EPS)
+            participation[i] = weight
             pivot(i, v)
             length += v.distance(u)
             u.set(v)
@@ -202,18 +204,22 @@ internal class IKSolveContext(
             if (mask != 0) {
                 if (referenced[i]) return IKStatus.CONFLICT
                 if (weight < 1f) canWarmStart = false
-                if (weight < 1f || canSlide(i)) useDls = false
-                any = true
+                if (weight < 1f || canSlide(i) && chain.size > 1) useDls = true
+                writableNodes++
             }
         }
-        invLength2 = 1f / sq(max(length, 1e-4f))
+        length += chain.rules.lever * anchorScale
+        invLength2 = 1f / sq(if (length > EPS) length else 1f)
         if (chain.strategy == IKStrategy.DLS && !useDls) canWarmStart = false
-        return if (any) null else IKStatus.NO_DOF
+        if (writableNodes == 1 && chain.rules.simple && !usePosition && chain.path.any {
+                canRotate(it) && skeleton.nodes[it].joint.ball
+            }) useDls = false
+        return if (writableNodes > 0) null else IKStatus.NO_DOF
     }
 
     /** 只在解析解仍需迭代时试用旧修正。未通过本步评分时恢复原来的最佳候选。 */
     fun tryWarmStart(chain: IKChain): Boolean {
-        val corrections = chain.corrections ?: return false
+        val corrections = chain.corrections
         if (!canWarmStart || reached() || !corrections.matches(this, chain, active, stepNumber)) return false
         start(chain, corrections)
         val before = bestScore
@@ -233,7 +239,7 @@ internal class IKSolveContext(
         }
         restoreBest(chain)
         chain.result.warmStarted = bestScore < before
-        if (chain.result.warmStarted && useDls && chain.iterationBudget == null) {
+        if (chain.result.warmStarted && useDls && chain.rules.simple && chain.iterationBudget == null) {
             iterationLimit = minOf(iterationLimit, 2)
         }
         return chain.result.warmStarted
@@ -275,7 +281,9 @@ internal class IKSolveContext(
     }
 
     fun sample(chain: IKChain) {
+        chain.result.fkEvaluations++
         pose.anchor(chain.effector, anchor)
+        anchorScale = anchor.getColumn(0, v).length()
         anchor.getTranslation(tip)
         anchor.getUnnormalizedRotation(rotation).normalize()
     }
@@ -283,21 +291,19 @@ internal class IKSolveContext(
     fun pivot(i: Int, dest: Vector3f): Vector3f = pose.mount(i).transformPosition(pose.position(i), dest)
     fun canRotate(i: Int) = active[i] and 56 != 0
     fun canSlide(i: Int) = active[i] and 7 != 0
-    fun preference(i: Int) = penalty[i]
+    fun weight(i: Int) = participation[i]
 
-    fun reached() = (!usePosition || tip.distanceSquared(goal) <= sq(settings.positionTolerance)) &&
-        (!useRotation || angle(rotation, orientation) <= settings.rotationTolerance)
+    fun reached(): Boolean {
+        if (!task.rules.simple) {
+            task.geometry.evaluate(task, this)
+            return task.geometry.satisfied
+        }
+        return (!usePosition || tip.distanceSquared(goal) <= sq(settings.positionTolerance)) &&
+            (!useRotation || angle(rotation, orientation) <= settings.rotationTolerance)
+    }
 
     private fun measure(chain: IKChain) {
-        val result = chain.result
-        if (usePosition) {
-            result.positionError = tip.distance(goal)
-            result.requestedPositionError = tip.distance(chain.targetPosition)
-        }
-        if (useRotation) {
-            result.rotationError = angle(rotation, orientation)
-            result.requestedRotationError = angle(rotation, chain.targetRotation)
-        }
+        chain.geometry.evaluate(chain, this, publish = true)
     }
 
     private fun deviation(i: Int): Float {
@@ -312,6 +318,7 @@ internal class IKSolveContext(
     }
 
     private fun taskError(): Float {
+        if (!task.rules.simple) return task.geometry.evaluate(task, this)
         var score = if (usePosition) tip.distanceSquared(goal) * invLength2 else 0f
         if (useRotation) score += sq(angle(rotation, orientation) / PI_F)
         return score
@@ -319,30 +326,29 @@ internal class IKSolveContext(
 
     /** 返回当前候选的任务代价。DLS 在达标候选之间优先保留更接近本步动画的姿态。 */
     fun consider(chain: IKChain): Float {
-        var score = taskError()
+        val score = taskError()
+        accepted = false
+        if (!score.isFinite()) return Float.POSITIVE_INFINITY
         var deviation = 0f
         for (i in chain.path) {
-            if (active[i] == 0) continue
-            val d = deviation(i)
-            deviation += d
-            score += penalty[i] * d
+            if (active[i] != 0) deviation += deviation(i) / max(weight(i), java.lang.Float.MIN_NORMAL)
         }
-        if (!score.isFinite()) return Float.POSITIVE_INFINITY
-        val pole = if (chain.hasPole && usePosition && chain.elbow >= 0) limb.poleScore(chain) else 0f
-        val tie = abs(score - bestScore) < 1e-11f
-        val hit = useDls && reached()
-        val better = when {
-            hit != bestReached -> hit
-            hit && deviation != bestDeviation -> deviation < bestDeviation
-            !tie -> score < bestScore
-            pole != bestPole -> pole > bestPole
+        val hit = if (chain.rules.simple) reached() else chain.geometry.satisfied
+        val order = if (!chain.rules.simple) chain.geometry.compare(chain.rules.groupCount, !bestScore.isFinite())
+            else when {
+                hit != bestReached -> if (hit) -1 else 1
+                hit || abs(score - bestScore) < 1e-11f -> 0
+                score < bestScore -> -1
+                else -> 1
+            }
+        accepted = when {
+            order != 0 -> order < 0
             else -> deviation < bestDeviation
         }
-        if (better) {
+        if (accepted) {
             bestReached = hit
             bestScore = score
             bestDeviation = deviation
-            bestPole = pole
             for (i in chain.path) copyLocal(pose, best, i)
         }
         return score

@@ -39,7 +39,7 @@ class IKWarmStartTest {
     private val input = SkeletonPose(arm)
 
     /** 由合法的连续关节角产生目标。命中和迭代数均以同一条轨迹的冷启动为对照。 */
-    private fun target(k: Int): IKTarget {
+    private fun target(k: Int): PoseSample {
         val phi = k * 2 * PI / 128
         input.coordinates(0)[0] = radians(30 + 24 * sin(phi))
         input.coordinates(0)[1] = radians(-24 + 16 * cos(phi))
@@ -50,7 +50,7 @@ class IKWarmStartTest {
         input.compose(0)
         input.compose(1)
         val m = input.fk().anchor(hand)
-        return IKTarget(m.getTranslation(Vector3f()), m.getNormalizedRotation(Quaternionf()))
+        return PoseSample(m.getTranslation(Vector3f()), m.getNormalizedRotation(Quaternionf()))
     }
 
     @Test
@@ -66,8 +66,8 @@ class IKWarmStartTest {
             val goal = target(k)
             cold.beginStep()
             warm.beginStep()
-            cold.submit(a, goal)
-            warm.submit(b, goal)
+            cold.submitSample(a, goal)
+            warm.submitSample(b, goal)
             cold.solve()
             warm.solve()
             assertFalse(cold.result(a).warmStarted)
@@ -98,10 +98,10 @@ class IKWarmStartTest {
         val rig = SkeletonInstance(arm)
         val chain = rig.bind(hand).apply { warmStart = true }
         val goal = target(0)
-        fun step(t: IKTarget? = goal, weight: Float = 1f): Boolean {
+        fun step(t: PoseSample? = goal, weight: Float = 1f): Boolean {
             rig.beginStep()
             rig.ikWeights[0] = weight
-            if (t != null) rig.submit(chain, t)
+            if (t != null) rig.submitSample(chain, t)
             rig.solve()
             return rig.result(chain).warmStarted
         }
@@ -119,10 +119,10 @@ class IKWarmStartTest {
         assertFalse(rig.hasContribution(0))
         assertFalse(step())
         assertTrue(step())
-        assertFalse(step(IKTarget(goal.position, goal.rotation, 0f, 0f)))
+        assertFalse(step(PoseSample(goal.position, goal.rotation, 0f)))
         assertEquals(IKStatus.INACTIVE, rig.result(chain).status)
         assertFalse(step())
-        assertFalse(step(IKTarget(Vector3f(Float.NaN, 0f, 0f))))
+        assertFalse(step(PoseSample(Vector3f(Float.NaN, 0f, 0f))))
         assertEquals(IKStatus.INVALID_INPUT, rig.result(chain).status)
         assertFalse(step())
         assertFalse(step(weight = 0f))
@@ -131,9 +131,9 @@ class IKWarmStartTest {
         assertFalse(step())
         assertFalse(step(weight = 0.5f))
         assertFalse(step())
-        assertFalse(step(IKTarget(goal.position)))
+        assertFalse(step(PoseSample(goal.position)))
         assertFalse(step())
-        assertFalse(step(IKTarget(goal.position, goal.rotation, pole = Vector3f(1f, 0f, 0f))))
+        assertFalse(step(PoseSample(rotation = goal.rotation)))
         assertFalse(step())
         assertFalse(step(target(64)))
     }
@@ -151,7 +151,7 @@ class IKWarmStartTest {
         val position = Vector3f(1f, 1f, 0f)
         val orientation = Quaternionf().rotateZ(.7f)
         rig.beginStep()
-        rig.submit(chain, IKTarget(position, orientation))
+        rig.submitPose(chain, position, orientation)
         rig.solve()
         assertTrue(rig.result(chain).converged)
         // 绕挂点轴的基础动画扭转恰好等于目标的变化。叠上同一局部修正即可保持命中。
@@ -160,7 +160,7 @@ class IKWarmStartTest {
             rig.beginStep()
             rig.basePose.rotation(2).rotateX(twist)
             val next = Quaternionf(orientation).rotateX(twist)
-            rig.submit(chain, IKTarget(position, next))
+            rig.submitPose(chain, position, next)
             rig.solve()
             val result = rig.result(chain)
             assertTrue(result.warmStarted)
@@ -174,26 +174,28 @@ class IKWarmStartTest {
     }
 
     @Test
-    fun interruptedReachForgetsItsBendingPlane() {
+    fun currentAnimationSelectsTheBendingSideEvenAfterAnOppositeReach() {
         val rig = SkeletonInstance(Skeleton(listOf(
             SkeletonNode("a"),
             SkeletonNode("b", 0, JointDefinition.BALL, Matrix4f().translation(1f, 0f, 0f))
         )))
         val grip = SkeletonAnchor(1, Matrix4f().translation(1f, 0f, 0f))
         val task = rig.bind(grip).apply { warmStart = true }
-        fun reach(pole: Vector3f? = null): Vector3f {
+        fun reach(angle: Float): Vector3f {
             rig.beginStep()
-            rig.submit(task, IKTarget(Vector3f(1f, 0f, 0f), pole = pole))
+            rig.basePose.rotation(0).rotationZ(angle)
+            rig.basePose.rotation(1).rotationZ(-2f * angle)
+            rig.submitPosition(task, Vector3f(1f, 0f, 0f))
             rig.solve()
             assertTrue(rig.result(task).converged)
             return rig.pose.global(1).getTranslation(Vector3f())
         }
-        val initial = reach()
-        val opposite = reach(Vector3f(initial).negate())
+        val initial = reach(.45f)
+        val opposite = reach(-.45f)
         assertTrue(initial.distance(opposite) > 1.5f)
         rig.beginStep()
         rig.solve()
-        assertTrue(reach().distance(initial) < 1e-5f)
+        assertTrue(reach(.45f).distance(initial) < 1e-5f)
     }
 
     @Test
@@ -204,7 +206,7 @@ class IKWarmStartTest {
         var failures = 0
         repeat(128) { k ->
             rig.beginStep()
-            rig.submit(chain, target(k))
+            rig.submitSample(chain, target(k))
             rig.solve()
             val result = rig.result(chain)
             assertTrue(result.iterations <= 8)

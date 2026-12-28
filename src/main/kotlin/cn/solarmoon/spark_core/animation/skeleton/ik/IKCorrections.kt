@@ -25,6 +25,12 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
     private var position = false
     private var rotation = false
 
+    fun invalidate() {
+        previous = Long.MIN_VALUE
+        canPredict = false
+        unfinished = false
+    }
+
     fun record(step: IKSolveContext, chain: IKChain, active: IntArray, number: Long) {
         previous = number
         canPredict = false

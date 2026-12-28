@@ -41,7 +41,7 @@ class IKSolverTest {
         for ((x, y) in listOf(0.31f to -0.20f, -0.18f to 0.21f, 0.10f to -0.40f)) {
             rig.beginStep()
             val target = Vector3f(x, y, 0f)
-            rig.submit(chain, IKTarget(target))
+            rig.submitPosition(chain, target)
             rig.solve()
             val shoulder = rig.pose.coordinates(0)[0]
             val elbow = rig.pose.coordinates(1)[0]
@@ -62,7 +62,7 @@ class IKSolverTest {
         val rig = SkeletonInstance(planar)
         val chain = rig.bind(hand, strategy = IKStrategy.CCD)
         val target = Vector3f(0.10f, -0.40f, 0f)
-        rig.submit(chain, IKTarget(target))
+        rig.submitPosition(chain, target)
         rig.solve()
         val result = rig.result(chain)
         val error = rig.pose.anchor(hand).getTranslation(Vector3f()).distance(target)
@@ -80,7 +80,7 @@ class IKSolverTest {
         assertEquals(IKStrategy.SINGLE, chain.strategy)
         for (angle in listOf(-179.0, -150.0)) {
             rig.beginStep()
-            rig.submit(chain, IKTarget(Vector3f(1f, 0f, 0f).rotateZ(rad(angle))))
+            rig.submitPosition(chain, Vector3f(1f, 0f, 0f).rotateZ(rad(angle)))
             rig.solve()
             val expected = if (angle == -179.0) 181.0 else 200.0
             assertEquals(rad(expected), rig.pose.coordinates(0).single(), 1e-5f)
@@ -98,7 +98,7 @@ class IKSolverTest {
             rig.basePose.coordinates(0)[0] = rad(i - 1.0)
             rig.basePose.compose(0)
             val next = rad(i.toDouble())
-            rig.submit(chain, IKTarget(Vector3f(1f, 0f, 0f).rotateZ(next)))
+            rig.submitPosition(chain, Vector3f(1f, 0f, 0f).rotateZ(next))
             rig.solve()
             assertEquals(next, rig.pose.coordinates(0)[0], 1e-5f)
         }
@@ -116,15 +116,15 @@ class IKSolverTest {
             SkeletonNode("elbow", 0, hinge, Matrix4f().translation(1f, 0f, 0f))
         )))
         val chain = rig.bind(SkeletonAnchor(1, Matrix4f().translation(1f, 0f, 0f)))
-        rig.submit(chain, IKTarget(Vector3f(1f, 0f, 0f), pole = Vector3f(0f, 1f, 0f)))
+        rig.submitPosition(chain, Vector3f(1f, 0f, 0f))
         rig.solve()
         assertTrue(rig.result(chain).converged)
-        assertTrue(rig.pose.global(1).m31() > .85f)
+        assertTrue(rig.pose.global(1).m32() > .85f)
         assertEquals(16, rig.contributedAxes(1))
     }
 
     @Test
-    fun freeBallAndHingeFollowPoleThroughStraightAndFoldedTargets() {
+    fun freeBallAndHingeUseTheAllowedSideThroughStraightAndFoldedTargets() {
         val rig = SkeletonInstance(Skeleton(listOf(
             SkeletonNode("root"),
             SkeletonNode("hinge", 0, hinge(0.0, 180.0, 0.0), Matrix4f().translation(1f, 0f, 0f))
@@ -133,12 +133,12 @@ class IKSolverTest {
         val chain = rig.bind(end)
         for (d in listOf(1f, 2f, 1f, 0f, 3f)) {
             rig.beginStep()
-            rig.submit(chain, IKTarget(Vector3f(d, 0f, 0f), pole = Vector3f(0f, 0f, 1f)))
+            rig.submitPosition(chain, Vector3f(d, 0f, 0f))
             rig.solve()
             val tip = rig.pose.anchor(end).getTranslation(Vector3f())
             assertTrue(tip.isFinite)
             assertEquals(d <= 2f, rig.result(chain).converged, "distance=$d, tip=$tip")
-            if (d == 1f) assertTrue(rig.pose.global(1).m32() > 0.85f)
+            if (d == 1f) assertTrue(rig.pose.global(1).m31() < -0.85f)
             if (d == 3f) assertEquals(1f, rig.result(chain).positionError!!, 1e-4f)
         }
     }
@@ -163,7 +163,7 @@ class IKSolverTest {
         val chain = rig.bind(grip)
         val position = desired.getTranslation(Vector3f())
         val rotation = desired.getNormalizedRotation(Quaternionf())
-        rig.submit(chain, IKTarget(position, rotation))
+        rig.submitPose(chain, position, rotation)
         rig.solve()
         val actual = rig.pose.anchor(grip)
         assertTrue(actual.getTranslation(Vector3f()).distance(position) <= 1e-3f)
@@ -187,7 +187,7 @@ class IKSolverTest {
         for (degrees in 1 until 360 step 3) {
             val orientation = Quaternionf().rotateZ(rad(degrees.toDouble()))
             rig.beginStep()
-            rig.submit(chain, IKTarget(position, orientation))
+            rig.submitPose(chain, position, orientation)
             rig.solve()
             val actual = rig.pose.anchor(grip)
             assertTrue(rig.result(chain).converged, "angle=$degrees")
@@ -207,10 +207,12 @@ class IKSolverTest {
         rig.basePose.root.scale(2f)
         val end = SkeletonAnchor(1, Matrix4f().translation(0f, 1f, 0f))
         val chain = rig.bind(end)
-        rig.submit(chain, IKTarget(Vector3f(0.6f, 2f, 0f), Quaternionf()))
+        rig.submitPose(chain, Vector3f(0.6f, 2f, 0f), Quaternionf())
         rig.solve()
         assertEquals(IKStrategy.CCD, chain.strategy)
-        assertEquals(IKStatus.ITERATION_LIMIT, rig.result(chain).status)
+        // 联立求解在第一步即找到纯滑轨解，原顺序 CCD 会留下转角误差。
+        assertEquals(IKStatus.CONVERGED, rig.result(chain).status)
+        assertEquals(0f, rig.pose.coordinates(1)[0], 1e-5f)
         assertEquals(1, rig.result(chain).iterations)
         assertEquals(.6f, rig.pose.anchor(end).m30(), 1e-5f)
         assertTrue(rig.pose.coordinates(0)[0] in -.7f..0.7f)

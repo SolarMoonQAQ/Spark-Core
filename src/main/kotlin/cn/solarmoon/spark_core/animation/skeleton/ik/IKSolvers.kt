@@ -76,8 +76,12 @@ internal class TwoBoneStep(private val step: IKSolveContext) {
     }
 
     private fun chooseBend(chain: IKChain, elbow: Int) {
-        if (chain.hasPole && project(bend.set(chain.pole).sub(shoulder))) return
-        if (project(bend.set(chain.previousBend))) return
+        // 精确位姿决定末段的方向，直接反推目标肘点。只约束位置时沿用本步基础姿态。
+        if (step.useRotation && chain.rules.simple) {
+            q.set(step.rotation).conjugate().premul(step.orientation)
+            q.transform(bend.set(initialElbow).sub(step.tip))
+            if (project(bend)) return
+        }
         if (project(bend.set(initialElbow).sub(shoulder))) return
         // 直链优先选铰链的弯曲平面。完全自由且共线时用确定的正交方向。
         val axes = step.skeleton.nodes[elbow].joint.axes
@@ -144,27 +148,5 @@ internal class TwoBoneStep(private val step: IKSolveContext) {
         pose.rotation(root).premul(q.rotationAxis(twist, u)).normalize()
         for (k in chain.shoulder until chain.size) pose.fk(chain.path[k])
         step.sample(chain)
-    }
-
-    /** 只对显式 pole 做同分裁决，不让上一帧弯曲面覆盖本步动画。 */
-    fun poleScore(chain: IKChain): Float {
-        step.pivot(chain.path[chain.shoulder], u)
-        w.set(step.goal).sub(u)
-        if (w.lengthSquared() < EPS * EPS) return 0f
-        w.normalize()
-        step.pivot(chain.path[chain.elbow], v).sub(u)
-        u.set(chain.pole.x - u.x, chain.pole.y - u.y, chain.pole.z - u.z)
-        u.fma(-u.dot(w), w)
-        v.fma(-v.dot(w), w)
-        return if (u.lengthSquared() > EPS * EPS && v.lengthSquared() > EPS * EPS) u.normalize().dot(v.normalize()) else 0f
-    }
-
-    fun remember(chain: IKChain) {
-        if (chain.elbow < 0) return
-        step.pivot(chain.path[chain.shoulder], shoulder)
-        ray.set(step.tip).sub(shoulder)
-        if (ray.lengthSquared() < EPS * EPS) return
-        ray.normalize()
-        if (project(step.pivot(chain.path[chain.elbow], bend).sub(shoulder))) chain.previousBend.set(bend)
     }
 }

@@ -54,6 +54,9 @@ class IKPoseModifier @JvmOverloads constructor(
     fun interface Targets {
         /** 本步标量和基础姿态（含 FK）只读。在这里查询原动画挂点并提交目标。 */
         fun submit(frame: PoseFrame)
+
+        /** 已完成求解，写回模型之前只读观察 rig.pose 和 rig.result。禁止递归求解。 */
+        fun afterSolve(frame: PoseFrame) {}
     }
 
     internal class Session(
@@ -81,6 +84,7 @@ class IKPoseModifier @JvmOverloads constructor(
         }
         session.targets.submit(frame)
         rig.solvePrepared()
+        session.targets.afterSolve(frame)
         session.adapter.writeChanges(rig.basePose, rig.pose, frame::get, frame::set)
     }
 }

@@ -13,7 +13,6 @@ import cn.solarmoon.spark_core.animation.skeleton.JointAxis
 import cn.solarmoon.spark_core.animation.skeleton.JointDefinition
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKSolveResult
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKStatus
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget
 import com.google.gson.JsonParser
 import com.mojang.serialization.JsonOps
 import net.minecraft.resources.ResourceLocation
@@ -98,8 +97,7 @@ class IKPoseModifierTest {
                 assertEquals(0.25f, rig.basePose.position(0).x, 1e-6f)
                 assertEquals(2.25f, rig.basePose.anchor(grip.effector).m30(), 1e-6f)
                 assertEquals(frame.scalars.curve("plant"), rig.ikWeights[1])
-                rig.submit(grip, IKTarget(Vector3f(1.25f, 1f, 0f),
-                    positionWeight = frame.scalars.curve("plant"), pole = Vector3f(1f, 0f, 0f)))
+                rig.submitPosition(grip, Vector3f(1.25f, 1f, 0f), frame.scalars.curve("plant"))
             }
         }
         controller.physTick()
@@ -130,14 +128,14 @@ class IKPoseModifierTest {
 
     @Test
     fun partialPoseIsPublishedAndRefinedOnTheNextPhysicsSubstep() {
-        val goal = IKTarget(Vector3f(1f, 1f, 0f), Quaternionf().rotateZ(1.5707964f))
+        val goal = Pair(Vector3f(1f, 1f, 0f), Quaternionf().rotateZ(1.5707964f))
         lateinit var result: IKSolveResult
         var active = true
         controller.poseModifier = IKPoseModifier { rig ->
             val task = rig.bind(rig.skeleton.anchor("grip")).apply { iterationBudget = 1 }
             result = rig.result(task)
             IKPoseModifier.Targets {
-                if (active) rig.submit(task, goal)
+                if (active) rig.submitPose(task, goal.first, goal.second)
             }
         }
         controller.physTick()
@@ -167,7 +165,7 @@ class IKPoseModifierTest {
         controller.poseModifier = IKPoseModifier(mapOf("lower" to hinge)) { rig ->
             val grip = rig.bind(rig.skeleton.anchor("grip"), rig.skeleton.index("lower"))
             IKPoseModifier.Targets {
-                if (enabled) rig.submit(grip, IKTarget(Vector3f(1f, 1f, 0f)))
+                if (enabled) rig.submitPosition(grip, Vector3f(1f, 1f, 0f))
             }
         }
         controller.physTick()
@@ -252,7 +250,7 @@ class IKPoseModifierTest {
             val chain = rig.bind(rig.skeleton.anchor("grip"))
             IKPoseModifier.Targets {
                 samples++
-                rig.submit(chain, IKTarget(Vector3f(1f, 1f, 0f)))
+                rig.submitPosition(chain, Vector3f(1f, 1f, 0f))
             }
         }
         val original = model

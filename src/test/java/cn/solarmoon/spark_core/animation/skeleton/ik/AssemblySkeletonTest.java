@@ -29,7 +29,7 @@ public class AssemblySkeletonTest {
         rig.beginStep();
         supplyAngle(rig.getBasePose(), 1, -.2f);
         supplyAngle(rig.getBasePose(), 2, .8f);
-        rig.submit(task, new IKTarget(new Vector3f(.55f, .7f, 0)));
+        rig.submitPosition(task, new Vector3f(.55f, .7f, 0));
         rig.solve();
 
         var pose = rig.getPose();

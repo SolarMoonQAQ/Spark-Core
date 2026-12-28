@@ -5,7 +5,9 @@ import cn.solarmoon.spark_core.animation.skeleton.ik.IKSettings
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKSolveContext
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKSolveResult
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKStrategy
-import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget
+import cn.solarmoon.spark_core.animation.skeleton.ik.IKConstraints
+import org.joml.Vector3fc
+import org.joml.Quaternionfc
 
 /**
  * 单线程使用的骨架运行时。用 [bind] 创建可复用的任务，每个采样步依次调用
@@ -24,8 +26,7 @@ class SkeletonInstance @JvmOverloads constructor(
     val pose = SkeletonPose(skeleton)
     /**
      * 按骨架节点索引设置的本步参与权重。零保持动画局部姿态，中间值惩罚偏离，1 允许充分参与。
-     * 满权重的冗余旋转链使用 DLS 时，在末端容差内优先减少相对 [basePose] 的关节修正。
-     * 末端任务的淡入淡出使用 [IKTarget.positionWeight] 和 [IKTarget.rotationWeight]。
+     * 正权重以 1/w 计入末级动画修正代价。任务淡入使用 [submitPosition] 等的 influence。
      */
     val ikWeights = FloatArray(skeleton.size) { skeleton.nodes[it].ikWeight }
     private val bindings = LinkedHashSet<IKChain>()
@@ -34,16 +35,13 @@ class SkeletonInstance @JvmOverloads constructor(
 
     /**
      * 绑定从 [root] 到 [effector] 的路径，包含根的入关节。根索引 -1 表示追溯到所属树根。
-     * [positionOnly] 为 true 时仅接受位置任务。[strategy] 留空按骨架自动选择，见 [IKStrategy]。
      * 返回的任务只能在本实例使用，直至 [unbind] 或 [clearBindings]。
      */
     @JvmOverloads
-    fun bind(
-        effector: SkeletonAnchor,
-        root: Int = -1,
-        positionOnly: Boolean = false,
-        strategy: IKStrategy? = null
-    ): IKChain = IKChain(skeleton, effector, root, positionOnly, strategy).also { bindings.add(it) }
+    fun bind(effector: SkeletonAnchor, root: Int = -1): IKChain = bind(effector, root, null)
+
+    internal fun bind(effector: SkeletonAnchor, root: Int = -1, strategy: IKStrategy?): IKChain =
+        IKChain(skeleton, effector, root, strategy).also { bindings.add(it) }
 
     fun unbind(chain: IKChain): Boolean {
         if (!bindings.remove(chain)) return false
@@ -77,11 +75,29 @@ class SkeletonInstance @JvmOverloads constructor(
         step.nextStep()
     }
 
-    /** 提交时复制目标数值，可复用目标和向量。同一任务重复提交时更新参数，保留第一次提交的先后次序。 */
-    fun submit(chain: IKChain, target: IKTarget) {
+    /** 精确点目标。influence ∈ [0,1] 从本步基础挂点插值，零撤销本步任务。 */
+    @JvmOverloads
+    fun submitPosition(chain: IKChain, point: Vector3fc, influence: Float = 1f) =
+        enqueue(chain, IKConstraints.POSITION, point, null, influence)
+
+    /** 精确朝向，不限制位置。influence 按最短弧插值。 */
+    @JvmOverloads
+    fun submitRotation(chain: IKChain, rotation: Quaternionfc, influence: Float = 1f) =
+        enqueue(chain, IKConstraints.ROTATION, null, rotation, influence)
+
+    /** 同组精确位姿。两项共用一个淡入进度。 */
+    @JvmOverloads
+    fun submitPose(chain: IKChain, point: Vector3fc, rotation: Quaternionfc, influence: Float = 1f) =
+        enqueue(chain, IKConstraints.POSE, point, rotation, influence)
+
+    /** 提交骨架空间参考系 B。立即复制数值，同一绑定末次提交覆盖前次，排队顺序不变。 */
+    fun submit(chain: IKChain, rules: IKConstraints, origin: Vector3fc, orientation: Quaternionfc) =
+        enqueue(chain, rules, origin, orientation, 1f)
+
+    private fun enqueue(chain: IKChain, rules: IKConstraints, p: Vector3fc?, q: Quaternionfc?, influence: Float) {
         require(chain in bindings) { "IK binding is stale or belongs to another instance" }
         if (!chain.submitted) queue.add(chain)
-        chain.submit(target)
+        chain.submit(rules, p, q, influence)
     }
 
     /** 每次从本步动画输入出发，按显式提交顺序解决互不影响的任务。 */

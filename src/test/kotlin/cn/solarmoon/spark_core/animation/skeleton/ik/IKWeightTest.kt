@@ -27,10 +27,10 @@ class IKWeightTest {
             for (weight in listOf(1f, .1f, 0f)) {
                 rig.beginStep()
                 rig.ikWeights[1] = weight
-                rig.submit(chain, IKTarget(Vector3f(.8f, 1f, 0f)))
+                rig.submitPosition(chain, Vector3f(.8f, 1f, 0f))
                 rig.solve()
                 assertEquals(.8f, rig.pose.global(1).m30(), 1e-5f)
-                assertEquals(.8f * weight, rig.pose.coordinates(1)[0], 1e-5f)
+                assertEquals(.8f * weight / (1f + weight), rig.pose.coordinates(1)[0], 1e-5f)
                 assertEquals(weight > 0f, rig.hasContribution(1))
             }
         }
@@ -44,7 +44,7 @@ class IKWeightTest {
             rig.beginStep()
             rig.basePose.coordinates(0)[0] = -.5f
             rig.basePose.compose(0)
-            rig.submit(chain, IKTarget(Vector3f(.5f, 0f, 0f), positionWeight = weight))
+            rig.submitPosition(chain, Vector3f(.5f, 0f, 0f), weight)
             rig.solve()
             assertEquals(weight - .5f, rig.pose.coordinates(0)[0], 1e-5f)
             assertEquals(weight > 0f, rig.hasContribution(0))
@@ -62,7 +62,7 @@ class IKWeightTest {
         )))
         val chain = rig.bind(SkeletonAnchor(1))
         rig.basePose.rotation(1).rotateZ(.3f)
-        rig.submit(chain, IKTarget(rotation = Quaternionf().rotateZ(1.3f), rotationWeight = .5f))
+        rig.submitRotation(chain, Quaternionf().rotateZ(1.3f), .5f)
         rig.solve()
         assertTrue(rig.result(chain).converged)
         assertFalse(rig.hasContribution(1))
@@ -71,7 +71,7 @@ class IKWeightTest {
         assertEquals(.5f, rig.pose.rotation(0).angle(), 1e-5f)
         rig.beginStep()
         rig.ikWeights[0] = 0f
-        rig.submit(chain, IKTarget(rotation = Quaternionf().rotateX(.6f)))
+        rig.submitRotation(chain, Quaternionf().rotateX(.6f))
         rig.solve()
         assertEquals(IKStatus.NO_DOF, rig.result(chain).status)
     }
@@ -83,7 +83,7 @@ class IKWeightTest {
         rig.ikWeights[0] = 0f
         rig.basePose.coordinates(0)[0] = 2f
         rig.basePose.compose(0)
-        rig.submit(chain, IKTarget(Vector3f()))
+        rig.submitPosition(chain, Vector3f())
         rig.solve()
         assertEquals(IKStatus.INVALID_INPUT, rig.result(chain).status)
         assertEquals(2f, rig.pose.coordinates(0)[0])

@@ -8,36 +8,8 @@ import org.joml.Quaternionfc
 import org.joml.Vector3f
 import org.joml.Vector3fc
 
-/**
- * 挂点任务。向量和四元数在提交时复制，可在两次提交之间更新同一组对象。
- *
- * @param position 骨架空间的目标位置。null 或零权重关闭位置任务。
- * @param rotation 骨架空间的目标朝向，包含挂点自身的局部旋转。null 或零权重关闭朝向任务。
- * @param positionWeight 基础挂点位置到请求位置的插值比例，提交时限制在 0 到 1。
- * @param rotationWeight 基础挂点朝向到请求朝向的最短弧插值比例，提交时限制在 0 到 1。
- * @param pole 骨架空间的弯曲参考点。显式指定时使用几何或坐标下降路径。
- */
-class IKTarget @JvmOverloads constructor(
-    val position: Vector3fc? = null,
-    val rotation: Quaternionfc? = null,
-    val positionWeight: Float = 1f,
-    val rotationWeight: Float = 1f,
-    val pole: Vector3fc? = null
-)
-
-/** 绑定策略。实际求解还取决于当步目标分量、关节权重和可写轴。 */
-enum class IKStrategy {
-    SINGLE, TWO_BONE, CCD,
-    /**
-     * 多轴旋转链的阻尼最小二乘。对有位置目标、无 pole 且参与节点均为满权重的任务，
-     * 利用冗余自由度局部最小化相对本步基础动画的旋转修正。显式轴按连续弧度计，
-     * 自由球关节按最短旋转角计。命中容差的候选优先，预算耗尽时返回已找到的最佳候选。
-     *
-     * 简单双节定位可直接解析。显式 pole、部分参与权重、可写滑轨和单独的朝向任务
-     * 走几何或坐标下降路径。历史修正只提供初值，切换解分支时不保证跨步连续。
-     */
-    DLS
-}
+/** 链的默认求解策略。复合约束统一使用分组 DLS。 */
+enum class IKStrategy { SINGLE, TWO_BONE, CCD, DLS }
 
 enum class IKStatus {
     INACTIVE, CONVERGED, NO_DOF, CONFLICT, INVALID_INPUT, UNSUPPORTED_TRANSFORM, STALLED, ITERATION_LIMIT
@@ -61,24 +33,70 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     /** 本步是否采用上一个子步的关节修正作为迭代初值。 */
     var warmStarted = false
         internal set
-    var positionError: Float? = null
+    var fkEvaluations = 0
         internal set
-    var rotationError: Float? = null
+    var boundaryResolves = 0
         internal set
-    var requestedPositionError: Float? = null
-        internal set
-    var requestedRotationError: Float? = null
-        internal set
+    private var count = 0
+    private var prefix = 0
+    private var linear = FloatArray(1)
+    private var angular = FloatArray(1)
+    private var requestedLinear = FloatArray(1)
+    private var requestedAngular = FloatArray(1)
+    private var hits = BooleanArray(1)
+    private var hasLinear = false
+    private var hasAngular = false
+
+    fun groupCount() = count
+    fun satisfiedPrefix() = prefix
+    fun hasMeasurement() = count > 0
+    private fun index(i: Int): Int {
+        require(i in 0 until count) { "No measurement for group $i" }
+        return i
+    }
+    fun groupDefined(i: Int) = angular[index(i)].isFinite()
+    fun groupSatisfied(i: Int) = hits[index(i)]
+    fun linearViolation(i: Int) = linear[index(i)]
+    fun angularViolation(i: Int) = angular[index(i)]
+    fun requestedLinearViolation(i: Int) = requestedLinear[index(i)]
+    fun requestedAngularViolation(i: Int) = requestedAngular[index(i)]
+    val positionError get() = if (hasLinear) linear[0] else null
+    val rotationError get() = if (hasAngular) angular[0] else null
+    val requestedPositionError get() = if (hasLinear) requestedLinear[0] else null
+    val requestedRotationError get() = if (hasAngular) requestedAngular[0] else null
+
+    internal fun reserve(n: Int) {
+        if (n <= linear.size) return
+        linear = linear.copyOf(n)
+        angular = angular.copyOf(n)
+        requestedLinear = requestedLinear.copyOf(n)
+        requestedAngular = requestedAngular.copyOf(n)
+        hits = hits.copyOf(n)
+    }
+
+    internal fun record(g: Int, l: Float, a: Float, rawL: Float, rawA: Float, hit: Boolean, rules: IKConstraints) {
+        linear[g] = l
+        angular[g] = a
+        requestedLinear[g] = rawL
+        requestedAngular[g] = rawA
+        hits[g] = hit
+        count = g + 1
+        if (hit && prefix == g) prefix++
+        hasLinear = rules.simple && rules.position
+        hasAngular = rules.simple && rules.orientation
+    }
 
     internal fun reset() {
         status = IKStatus.INACTIVE
         iterations = 0
         iterationLimit = 0
         warmStarted = false
-        positionError = null
-        rotationError = null
-        requestedPositionError = null
-        requestedRotationError = null
+        count = 0
+        prefix = 0
+        fkEvaluations = 0
+        boundaryResolves = 0
+        hasLinear = false
+        hasAngular = false
     }
 }
 
@@ -109,7 +127,6 @@ class IKChain internal constructor(
     skeleton: Skeleton,
     val effector: SkeletonAnchor,
     root: Int,
-    val positionOnly: Boolean,
     overrideStrategy: IKStrategy?
 ) {
     /** 含根之外的只读祖先，用于检测两项任务间的间接依赖。 */
@@ -122,23 +139,18 @@ class IKChain internal constructor(
     internal val analyticPosition: Boolean
     internal val solver: IKSolver
     internal val result: IKSolveResult
-    internal val previousBend = Vector3f()
-    internal var bendStep = Long.MIN_VALUE
-    internal var corrections: IKCorrections? = null
+    internal val corrections: IKCorrections
 
     /** 瞬移、切换跟踪对象等不连续事件可主动丢弃历史，保留绑定和本步目标。 */
     fun clearHistory() {
-        corrections = null
-        previousBend.zero()
-        bendStep = Long.MIN_VALUE
+        corrections.invalidate()
     }
 
     internal val targetPosition = Vector3f()
     internal val targetRotation = Quaternionf()
-    internal val pole = Vector3f()
-    internal var hasPole = false
-    internal var positionWeight = 0f
-    internal var rotationWeight = 0f
+    internal var influence = 0f
+    internal var rules = IKConstraints.POSITION
+    internal val geometry = IKGeometry()
     internal var submitted = false
     internal var valid = false
 
@@ -193,20 +205,22 @@ class IKChain internal constructor(
         // 单铰链、单球关节、双铰链和滑轨保留原路径。简单双节球关节只追位置时也可直接解析。
         analyticPosition = overrideStrategy == null && standard == IKStrategy.TWO_BONE &&
             rotatingNodes == 2 && !multiAxis
-        val coupled = multiAxis || rotatingNodes > 2 || rotatingNodes == 2 && hasBall && !positionOnly
+        val coupled = multiAxis || rotatingNodes > 2 || rotatingNodes == 2 && hasBall
         strategy = overrideStrategy ?: if (sliders == 0 && coupled) IKStrategy.DLS else standard
         standardSolver = when (if (strategy == IKStrategy.DLS) standard else strategy) {
             IKStrategy.SINGLE -> SingleJointSolver
             IKStrategy.TWO_BONE -> TwoBoneSolver
             else -> CCDSolver
         }
-        solver = if (strategy == IKStrategy.DLS) DampedLeastSquaresSolver(skeleton, path) else standardSolver
+        solver = DampedLeastSquaresSolver(skeleton, path)
         result = IKSolveResult(strategy)
+        corrections = IKCorrections(this, skeleton)
     }
 
     /**
      * 可在提交前按任务重要性指定每步轮数，仍受 [IKSettings.maxIterations] 约束。
-     * null 使用自动预算。DLS 冷启动最多 6 轮，采用历史修正时最多 2 轮。
+     * null 使用自动预算。简单 DLS 冷启动最多 6 轮，采用历史修正时最多 2 轮。
+     * 复合约束和多初值共用实例的 maxIterations，求解实际达标后可提前停止。
      */
     var iterationBudget: Int? = null
         set(value) {
@@ -217,26 +231,31 @@ class IKChain internal constructor(
     /** DLS 默认开启。可在骨架所属线程切换，关闭会清除跨步修正。 */
     var warmStart = strategy == IKStrategy.DLS
         set(value) {
-            if (!value) corrections = null
+            if (!value) corrections.invalidate()
             field = value
         }
 
     val size get() = path.size
     fun node(index: Int) = path[index]
 
-    internal fun submit(target: IKTarget) {
+    /** 可在绑定阶段预留所用模板的工作区，避免首次提交时扩容。 */
+    fun reserve(rules: IKConstraints) {
+        result.reserve(rules.groupCount)
+        geometry.reserve(rules)
+    }
+
+    internal fun submit(template: IKConstraints, p: Vector3fc?, q: Quaternionfc?, weight: Float) {
         submitted = true
-        val q = target.rotation
-        valid = target.positionWeight.isFinite() && target.rotationWeight.isFinite() &&
-            target.position?.isFinite != false && target.pole?.isFinite != false &&
-            (q == null || (q.lengthSquared().isFinite() && q.lengthSquared() > 0f)) &&
-            !(positionOnly && q != null && target.rotationWeight > 0f)
+        valid = weight in 0f..1f && p?.isFinite != false &&
+            (q == null || q.lengthSquared().isFinite() && q.lengthSquared() > 0f)
         if (!valid) return
-        positionWeight = if (target.position == null) 0f else target.positionWeight.coerceIn(0f, 1f)
-        rotationWeight = if (q == null) 0f else target.rotationWeight.coerceIn(0f, 1f)
-        if (positionWeight > 0) targetPosition.set(target.position)
-        if (rotationWeight > 0) targetRotation.set(q).normalize()
-        hasPole = target.pole != null
-        if (hasPole) pole.set(target.pole)
+        if (rules !== template) {
+            clearHistory()
+            rules = template
+        }
+        reserve(template)
+        influence = weight
+        if (p == null) targetPosition.zero() else targetPosition.set(p)
+        if (q == null) targetRotation.identity() else targetRotation.set(q).normalize()
     }
 }

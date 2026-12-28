@@ -42,6 +42,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [分层几何约束 IK](进行中/ik_constraints_plan.md) | 模板、分组求解与三库调用已接入。实机转身的退让与连续性、导数对拍、吞吐测试仍待完善。 |
 | [physics_query_broadphase_plan.md](进行中/physics_query_broadphase_plan.md) | `WorldSnapshot` 已接入按碰撞组的数组粗筛，Machine-Max 已接入实体扫掠和爆炸判空；BVH 与实时世界粗筛未接入 |
 | [地形方块变更热路径优化建议.md](进行中/地形方块变更热路径优化建议.md) | 只有 S0 的等价优化落地（`ChunkHeightIndex.sectionHasSolidBlock` 直接读 section，消除逐 voxel `BlockPos` 分配）；S1 空态缓存、S2 `onBlocksUpdated` 批量入口、S3 字符串键替换均未实施，`PhysicsChunkManager.onBlockUpdated` 仍逐方块建 key 并跑 `contactTest` |
 | [kstatemachine_performance_analysis.md](进行中/kstatemachine_performance_analysis.md) | 已落地 §3.1 单遍扫描与 §4.1/§5.2 整树遍历剪枝（`BaseStateImpl.needsAfterTransitionComplete`，commit `a4647f52`）；§3.2–3.4 实测收益为 0 已回退，§5.1/§6 的 `AnimInstance.state` 缓存未做（仍是 `activeStates()` 计算属性） |

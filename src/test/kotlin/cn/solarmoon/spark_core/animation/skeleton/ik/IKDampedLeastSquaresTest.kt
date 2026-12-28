@@ -43,14 +43,14 @@ class IKDampedLeastSquaresTest {
         )))
         val tip = SkeletonAnchor(2, Matrix4f().translation(1f, 0f, 0f))
         val chain = rig.bind(tip)
-        val target = IKTarget(Vector3f(x).rotateZ(.48f), Quaternionf().rotateZ(.48f))
+        val target = PoseSample(Vector3f(x).rotateZ(.48f), Quaternionf().rotateZ(.48f))
         fun solve(a: Float, b: Float) {
             rig.beginStep()
             rig.basePose.coordinates(0)[0] = a
             rig.basePose.coordinates(1)[0] = b
             rig.basePose.compose(0)
             rig.basePose.compose(1)
-            rig.submit(chain, target)
+            rig.submitSample(chain, target)
             rig.solve()
             assertTrue(rig.result(chain).converged)
             assertTrue(rig.pose.coordinates(0)[0] <= .2f)
@@ -82,7 +82,7 @@ class IKDampedLeastSquaresTest {
         )))
         val anchor = SkeletonAnchor(1, Matrix4f().translation(0f, 1f, 0f))
         val task = rig.bind(anchor)
-        val target = IKTarget(Vector3f(y).rotateZ(.38f), Quaternionf().rotateZ(.38f).rotateY(rad(90.0)))
+        val target = PoseSample(Vector3f(y).rotateZ(.38f), Quaternionf().rotateZ(.38f).rotateY(rad(90.0)))
         repeat(6) { k ->
             rig.beginStep()
             rig.basePose.coordinates(0)[0] = if (k == 0) .18f else 0f
@@ -90,7 +90,7 @@ class IKDampedLeastSquaresTest {
             val input = rig.basePose.rotation(1)
             if (k > 0) input.rotationX(-.18f)
             if (k % 2 == 1) input.set(-input.x, -input.y, -input.z, -input.w)
-            rig.submit(task, target)
+            rig.submitSample(task, target)
             rig.solve()
             assertTrue(rig.result(task).converged)
         }
@@ -98,7 +98,7 @@ class IKDampedLeastSquaresTest {
         assertTrue(angle(Quaternionf().rotationX(-.28f), rig.pose.rotation(1)) < .001f)
     }
 
-    private fun trajectory(): Array<IKTarget> {
+    private fun trajectory(): Array<PoseSample> {
         val actual = SkeletonPose(arm)
         return Array(128) { k ->
             val t = 2 * PI * k / 128
@@ -111,7 +111,7 @@ class IKDampedLeastSquaresTest {
             actual.compose(1)
             actual.compose(2)
             val m = actual.fk().anchor(hand)
-            IKTarget(m.getTranslation(Vector3f()), m.getNormalizedRotation(Quaternionf()))
+            PoseSample(m.getTranslation(Vector3f()), m.getNormalizedRotation(Quaternionf()))
         }
     }
 
@@ -126,7 +126,7 @@ class IKDampedLeastSquaresTest {
                 val last = SkeletonPose(arm)
                 for ((k, target) in targets.withIndex()) {
                     rig.beginStep()
-                    rig.submit(task, if (positionOnly) IKTarget(target.position) else target)
+                    rig.submitSample(task, if (positionOnly) PoseSample(target.position) else target)
                     rig.solve()
                     val result = rig.result(task)
                     if (k == 0) assertFalse(result.warmStarted)
@@ -165,7 +165,7 @@ class IKDampedLeastSquaresTest {
         var previous = Float.POSITIVE_INFINITY
         repeat(3) { k ->
             rig.beginStep()
-            rig.submit(task, goal)
+            rig.submitSample(task, goal)
             rig.solve()
             val result = rig.result(task)
             assertEquals(1, result.iterationLimit)
@@ -192,7 +192,7 @@ class IKDampedLeastSquaresTest {
             val angle = arm.nodes[1].joint.axes[0].reference + k * .001f
             rig.basePose.coordinates(1)[0] = angle
             rig.basePose.compose(1)
-            rig.submit(task, targets[k])
+            rig.submitSample(task, targets[k])
             rig.solve()
             assertEquals(angle, rig.basePose.coordinates(1)[0])
             return rig.result(task)
@@ -215,7 +215,7 @@ class IKDampedLeastSquaresTest {
         assertFalse(run(64).warmStarted)
         assertTrue(run(64).warmStarted)
         rig.beginStep()
-        rig.submit(task, IKTarget(targets[64].position))
+        rig.submitPosition(task, targets[64].position!!)
         rig.solve()
         assertFalse(rig.result(task).warmStarted)
     }
@@ -224,10 +224,10 @@ class IKDampedLeastSquaresTest {
     fun automaticBudgetCanBeOverriddenWithinTheSkeletonLimit() {
         val rig = SkeletonInstance(arm, IKSettings(maxIterations = 9))
         val task = rig.bind(hand, 1)
-        val far = IKTarget(Vector3f(.5f, -.8f, -.1f), Quaternionf().rotationX(1.2f))
+        val far = PoseSample(Vector3f(.5f, -.8f, -.1f), Quaternionf().rotationX(1.2f))
         fun run(): IKSolveResult {
             rig.beginStep()
-            rig.submit(task, far)
+            rig.submitSample(task, far)
             rig.solve()
             val r = rig.result(task)
             assertFalse(r.converged)
@@ -270,7 +270,7 @@ class IKDampedLeastSquaresTest {
         expected.compose(1)
         val m = expected.fk().anchor(point)
         val r = m.getUnnormalizedRotation(Quaternionf()).normalize()
-        rig.submit(task, IKTarget(m.getTranslation(Vector3f()), r.set(-r.x, -r.y, -r.z, -r.w)))
+        rig.submitPose(task, m.getTranslation(Vector3f()), r.set(-r.x, -r.y, -r.z, -r.w))
         rig.solve()
         assertTrue(rig.result(task).converged)
         assertFalse(rig.hasContribution(0))
@@ -292,7 +292,7 @@ class IKDampedLeastSquaresTest {
             for (d in listOf(1f, 3f, -3f)) {
                 rig.beginStep()
                 val target = Vector3f(d, 0f, 0f)
-                rig.submit(task, IKTarget(target))
+                rig.submitPosition(task, target)
                 rig.solve()
                 val result = rig.result(task)
                 assertEquals(d == 1f, result.converged)
@@ -318,7 +318,7 @@ class IKDampedLeastSquaresTest {
         for (degree in 0 until 360 step 3) {
             rig.beginStep()
             val rotation = Quaternionf().rotateZ(rad(degree.toDouble()))
-            rig.submit(task, IKTarget(pos, rotation))
+            rig.submitPose(task, pos, rotation)
             rig.solve()
             val m = rig.pose.anchor(grip)
             assertTrue(rig.result(task).converged, "degree=$degree")
@@ -328,33 +328,27 @@ class IKDampedLeastSquaresTest {
     }
 
     @Test
-    fun poleSoftWeightSliderAndRotationOnlyTasksFollowTheDefaultSolver() {
-        fun compare(skeleton: Skeleton, point: SkeletonAnchor, target: IKTarget, weight: Float = 1f) {
-            fun solve(strategy: IKStrategy?): SkeletonPose {
-                val rig = SkeletonInstance(skeleton)
-                val task = rig.bind(point, strategy = strategy)
-                rig.ikWeights[0] = weight
-                rig.submit(task, target)
-                rig.solve()
-                return rig.pose
-            }
-            val a = solve(if (skeleton.nodes[0].joint.ball) IKStrategy.TWO_BONE else IKStrategy.CCD)
-            val b = solve(IKStrategy.DLS)
-            for (i in 0 until skeleton.size) {
-                assertArrayEquals(a.coordinates(i), b.coordinates(i))
-                assertEquals(a.position(i), b.position(i))
-                assertEquals(a.rotation(i), b.rotation(i))
-            }
+    fun hintWeightSliderAndRotationOnlyRespectGeometry() {
+        fun compare(skeleton: Skeleton, point: SkeletonAnchor, target: PoseSample, weight: Float = 1f) {
+            val rig = SkeletonInstance(skeleton)
+            val task = rig.bind(point)
+            rig.ikWeights[0] = weight
+            rig.submitSample(task, target)
+            rig.solve()
+            val actual = rig.pose.anchor(point)
+            assertTrue(rig.result(task).converged, "status=${rig.result(task).status} error=${rig.result(task).positionError}")
+            target.position?.let { assertTrue(actual.getTranslation(Vector3f()).distance(it) <= rig.settings.positionTolerance) }
+            target.rotation?.let { assertTrue(angle(actual.getNormalizedRotation(Quaternionf()), it) <= rig.settings.rotationTolerance) }
         }
         val p = Vector3f(.5f, .8f, 0f)
         val link = Matrix4f().translation(1f, 0f, 0f)
         val point = SkeletonAnchor(1, link)
         val balls = Skeleton(listOf(SkeletonNode("a"), SkeletonNode("b", 0, JointDefinition.BALL, link)))
-        compare(balls, point, IKTarget(p, pole = Vector3f(0f, 0f, 1f)))
-        compare(balls, point, IKTarget(p), .4f)
-        compare(balls, point, IKTarget(rotation = Quaternionf().rotateZ(.6f)))
+        compare(balls, point, PoseSample(p))
+        compare(balls, point, PoseSample(p), .4f)
+        compare(balls, point, PoseSample(rotation = Quaternionf().rotateZ(.6f)))
         val slide = JointDefinition.of(JointAxis(x, rotation = false, lower = -.4f, upper = .4f))
-        compare(Skeleton(listOf(SkeletonNode("rail", joint = slide), SkeletonNode("b", 0))), point, IKTarget(p))
+        compare(Skeleton(listOf(SkeletonNode("rail", joint = slide), SkeletonNode("b", 0))), point, PoseSample(p))
     }
 
     /** 单线程微基准。每个样本包含 beginStep、提交和整份骨架求解。耗时只报告，不用作测试断言。 */
@@ -367,7 +361,7 @@ class IKDampedLeastSquaresTest {
             val task = rig.bind(hand, 1, strategy = strategy).apply { warmStart = warm }
             fun run(k: Int) {
                 rig.beginStep()
-                rig.submit(task, targets[k % targets.size])
+                rig.submitSample(task, targets[k % targets.size])
                 rig.solve()
             }
             val warmup = System.nanoTime()

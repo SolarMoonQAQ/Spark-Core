@@ -24,7 +24,6 @@ internal class AxisStep(private val step: IKSolveContext) {
     private var rotation = false
     private var current = 0f
     private var reference = 0f
-    private var penalty = 0f
     private var ball = -1
     private var bestDelta = 0f
     private var bestCost = 0f
@@ -38,7 +37,6 @@ internal class AxisStep(private val step: IKSolveContext) {
         val joint = step.skeleton.nodes[i].joint
         position = aim != null || step.usePosition
         rotation = aim == null && step.useRotation
-        penalty = if (aim == null) step.preference(i) else 0f
         if (joint.ball) {
             if (!step.canRotate(i)) return
             ball = i
@@ -85,7 +83,7 @@ internal class AxisStep(private val step: IKSolveContext) {
                 vectors(aim, child)
                 // 实际末端平移为 worldAxis * delta，安装坐标系可以带均匀缩放。
                 val scale2 = worldAxis.lengthSquared()
-                bestDelta = (worldAxis.dot(to.sub(from)) + penalty * (reference - current)) / (scale2 + penalty)
+                bestDelta = worldAxis.dot(to.sub(from)) / scale2
             }
             val chosen = (current + bestDelta).coerceIn(axis.lower, axis.upper)
             if (chosen == current || !chosen.isFinite()) continue
@@ -156,7 +154,7 @@ internal class AxisStep(private val step: IKSolveContext) {
             cost(lower)
             cost(upper)
         }
-        if (penalty > 0f || position && rotation) {
+        if (position && rotation) {
             // 在解析候选和动画附近寻找折中量。只调慢每轮步长会在多轮后丢失动画偏好。
             if (ball < 0) cost((reference - current).coerceIn(lower, upper))
             var left = max(lower, bestDelta - PI_F)
@@ -187,8 +185,7 @@ internal class AxisStep(private val step: IKSolveContext) {
 
     private fun propose(delta: Float, low: Float, high: Float) {
         val turn = 2f * PI_F
-        val center = if (penalty > 0f) (reference - current).coerceIn(low, high) else 0f
-        var nearest = delta + turn * round((center - delta) / turn)
+        var nearest = delta + turn * round(-delta / turn)
         if (nearest < low) nearest += turn else if (nearest > high) nearest -= turn
         if (nearest in low..high) cost(nearest)
     }
@@ -197,13 +194,6 @@ internal class AxisStep(private val step: IKSolveContext) {
         q.rotationAxis(delta, worldAxis)
         var score = if (position) q.transform(from, v).distanceSquared(to) * step.invLength2 else 0f
         if (rotation) score += sq(angle(q.mul(step.rotation, r), step.orientation) / PI_F)
-        if (penalty > 0f) {
-            val deviation = if (ball < 0) current + delta - reference else {
-                q.rotationAxis(delta, localAxis).mul(pose.rotation(ball), r)
-                angle(r, step.base.rotation(ball))
-            }
-            score += penalty * sq(deviation / PI_F)
-        }
         if (score < bestCost || score == bestCost && abs(delta) < abs(bestDelta)) {
             bestCost = score
             bestDelta = delta
