@@ -1,11 +1,13 @@
 package cn.solarmoon.spark_core.gametest;
 
+import cn.solarmoon.spark_core.SparkCoreConfig;
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.physics.PhysicsHost;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel;
+import cn.solarmoon.spark_core.physics.level.PhysicsLevelState;
 import cn.solarmoon.spark_core.physics.level.PhysicsWorld;
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager;
 import cn.solarmoon.spark_core.util.InlineEventConsumer;
@@ -17,10 +19,12 @@ import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.jme3.bullet.util.NativeLibrary;
 import com.simsilica.mathd.Vec3d;
 import kotlin.jvm.JvmClassMappingKt;
+import kotlin.Unit;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -37,6 +41,29 @@ import java.util.concurrent.atomic.AtomicInteger;
 @GameTestHolder("spark_core")
 @PrefixGameTestTemplate(false)
 public final class SparkPhysicsLifecycleGameTest {
+
+    /** 第三刻的最后一个 POST 必须在同一刻的游戏逻辑之前完成。 */
+    @GameTest(template = "empty_platform", batch = "sparkPhysicsLifecycle", timeoutTicks = 200)
+    public static void physicsRoundCompletesBeforeGameLogic(GameTestHelper helper) {
+        PhysicsLevel physics = SparkLevel.getPhysicsLevel(helper.getLevel());
+        boolean lockstep = helper.getLevel().getServer() instanceof GameTestServer
+                && SparkCoreConfig.getBLOCKING_GAME_TEST_PHYSICS().get();
+        helper.assertTrue(physics.getLockstep() == lockstep, "同步步进应只由测试服配置开启");
+        int start = physics.getTickCount();
+        int steps = 3 * physics.getBaseStep();
+        var post = physics.submitDelayedTaskFuture(PPhase.POST, steps, () -> Unit.INSTANCE);
+        if (!lockstep) {
+            helper.succeedWhen(() -> helper.assertTrue(post.getNow(null) == Unit.INSTANCE, "等待异步物理任务"));
+            return;
+        }
+        helper.runAfterDelay(3, () -> {
+            helper.assertTrue(physics.getSkippedRequests() == 0, "同步步进不能丢弃请求");
+            helper.assertTrue(physics.getTickCount() == start + steps, "三个游戏刻必须完整推进三轮物理");
+            helper.assertTrue(physics.getState().getValue() == PhysicsLevelState.IDLE, "游戏逻辑开始前物理应已空闲");
+            helper.assertTrue(post.getNow(null) == Unit.INSTANCE, "最后一个 POST 任务应已完成");
+            helper.succeed();
+        });
+    }
 
     /** 验证重复摘挂、宿主归属、快照射线与已摘除对象的永久解绑。 */
     @GameTest(template = "empty_platform", batch = "sparkPhysicsLifecycle", timeoutTicks = 200)

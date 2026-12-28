@@ -28,6 +28,18 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
     val worldSnapshot: WorldSnapshot
         get() = level.worldSnapshot
 
+    // 三个 getter 返回各自 Map 的只读 values 视图，随对象挂入和摘除实时更新。车辆已包含在刚体中。
+    private val collisionObjectViews = arrayOf<Collection<PhysicsCollisionObject>>(
+        rigidBodyList, ghostObjectList, characterList
+    )
+
+    /** 直接遍历空间成员，不按 nativeId 排序。回调中需要增删对象时应提交到物理任务队列。 */
+    internal inline fun forEachCollisionObject(action: (PhysicsCollisionObject) -> Unit) {
+        for (view in collisionObjectViews) {
+            for (body in view) action(body)
+        }
+    }
+
     init {
         setGravity(Vector3f(0f, -9.81f, 0f))
         addTickListener(level)
@@ -109,7 +121,7 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
 //        while (manifoldsAfterUpdate.hasNext()) {
 //            pointCount += PersistentManifolds.countPoints(manifoldsAfterUpdate.next())
 //        }
-//        if (!level.mcLevel.isClientSide && pcoList.isNotEmpty() && (pointConceived > 0 || pointCount > 0 || pointProcessed > 0)) {
+//        if (!level.mcLevel.isClientSide && countRigidBodies() > 0 && (pointConceived > 0 || pointCount > 0 || pointProcessed > 0)) {
 //            SparkCore.LOGGER.debug("tick: ${level.tickCount} Point Conceived: $pointConceived")
 //            SparkCore.LOGGER.debug("tick: ${level.tickCount} Point Processed: $pointProcessed")
 //            SparkCore.LOGGER.debug("tick: ${level.tickCount} Point Post     : $pointCount")

@@ -33,8 +33,8 @@ class ShapeRenderer : CustomDebugRenderer() {
          * 过滤条件：仅渲染碰撞组不为0或属于方块碰撞组的对象
          */
         val physLevel = level.physicsLevel as ClientPhysicsLevel
-        physLevel.world.pcoList.forEach { body ->
-            if (body.collisionGroup == CollisionGroups.NONE || (body.collideWithGroups == CollisionGroups.NONE && !body.shouldShowDebugBoxWhenNonColldeWith)) return@forEach
+        physLevel.world.forEachCollisionObject { body ->
+            if (body.collisionGroup == CollisionGroups.NONE || (body.collideWithGroups == CollisionGroups.NONE && !body.shouldShowDebugBoxWhenNonColldeWith)) return@forEachCollisionObject
             val shape = body.collisionShape
             val state = stateOf(body)
             val transform = state.lastTransform.lerp(state.transform, partialTicks).toTransformMatrix().toMatrix4f()
@@ -64,7 +64,7 @@ class ShapeRenderer : CustomDebugRenderer() {
                  * 单独形状的直接渲染流程
                  * 使用注册的可视化器执行最终绘制操作
                  */
-                val visualizer = ShapeVisualizerRegistry.getVisualizer(shape) ?: return@forEach
+                val visualizer = ShapeVisualizerRegistry.getVisualizer(shape) ?: return@forEachCollisionObject
                 visualizer.render(physLevel, body, transform, shape, mc, camPos, poseStack, bufferSource, partialTicks)
             }
         }

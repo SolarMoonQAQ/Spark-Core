@@ -34,6 +34,10 @@ object SparkCoreConfig {
     @JvmStatic
     val SINGLE_THREAD_PHYSICS: ForgeConfigSpec.BooleanValue
 
+    /** 仅 GameTestServer 在每个维度 tick 等待固定数量的物理子步。 */
+    @JvmStatic
+    val BLOCKING_GAME_TEST_PHYSICS: ForgeConfigSpec.BooleanValue
+
     // ==================== 内容包诊断 ====================
     /** 客户端进入游戏/重载时如何提示内容包读取问题 */
     @JvmStatic
@@ -61,6 +65,15 @@ object SparkCoreConfig {
                 "Useful for debugging and compatibility diagnostics."
             )
             .define("singleThreadPhysics", false)
+
+        BLOCKING_GAME_TEST_PHYSICS = builder
+            .comment(
+                "仅 GameTestServer 生效。每个游戏刻等待完整的物理步进，关闭后可测试常规异步调度。",
+                "GameTestServer only. Wait for a full physics round each tick. Disable to test normal scheduling.",
+                "物理线程仍由 singleThreadPhysics 决定，不影响普通服务器、客户端或游戏内 /test。",
+                "Thread ownership still follows singleThreadPhysics. Normal servers, clients and /test are unaffected."
+            )
+            .define("blockingGameTestPhysics", true)
 
         builder.comment(
             "内容包诊断",
