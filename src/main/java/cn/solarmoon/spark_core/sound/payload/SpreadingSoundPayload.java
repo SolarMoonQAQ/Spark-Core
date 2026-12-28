@@ -18,8 +18,16 @@ public record SpreadingSoundPayload(
         float volume,
         int fadeIn,
         int fadeOut,
-        boolean loop
+        boolean loop,
+        float soundSpeed
 ) {
+    /** 省略音速的定点播放使用库默认值。 */
+    public SpreadingSoundPayload(UUID uuid, SoundEvent soundEvent, SoundSource soundSource, Vec3 position,
+                                 Vec3 velocity, float pitch, float volume, int fadeIn, int fadeOut, boolean loop) {
+        this(uuid, soundEvent, soundSource, position, velocity, pitch, volume, fadeIn, fadeOut, loop,
+                cn.solarmoon.spark_core.sound.SoundSourcePoint.DEFAULT_SOUND_SPEED);
+    }
+
     public void encode(@NotNull FriendlyByteBuf buffer) {
         buffer.writeUUID(uuid);
         soundEvent.writeToNetwork(buffer);
@@ -35,6 +43,7 @@ public record SpreadingSoundPayload(
         buffer.writeInt(fadeIn);
         buffer.writeInt(fadeOut);
         buffer.writeBoolean(loop);
+        buffer.writeFloat(soundSpeed);
     }
 
     public static @NotNull SpreadingSoundPayload decode(@NotNull FriendlyByteBuf buffer) {
@@ -48,6 +57,7 @@ public record SpreadingSoundPayload(
         int fadeIn = buffer.readInt();
         int fadeOut = buffer.readInt();
         boolean loop = buffer.readBoolean();
-        return new SpreadingSoundPayload(uuid, soundEvent, soundSource, position, velocity, pitch, volume, fadeIn, fadeOut, loop);
+        return new SpreadingSoundPayload(uuid, soundEvent, soundSource, position, velocity, pitch, volume,
+                fadeIn, fadeOut, loop, buffer.readFloat());
     }
 }

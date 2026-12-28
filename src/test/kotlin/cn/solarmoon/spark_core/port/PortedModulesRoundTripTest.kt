@@ -82,6 +82,7 @@ class PortedModulesRoundTripTest {
         assertEquals(4, decodedPlay.fadeIn())
         assertEquals(10, decodedPlay.fadeOut())
         assertTrue(decodedPlay.loop())
+        assertEquals(100f, decodedPlay.soundSpeed())
         assertEquals(0, buf.readableBytes())
 
         val fadeBuf = FriendlyByteBuf(Unpooled.buffer())

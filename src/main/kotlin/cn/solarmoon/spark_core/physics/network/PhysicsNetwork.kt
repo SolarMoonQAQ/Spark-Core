@@ -22,7 +22,8 @@ import java.util.function.Supplier
  */
 object PhysicsNetwork {
 
-    private const val PROTOCOL_VERSION = "1"
+    // 从协议 2 起，定点声音包末尾增加波面发出时的音速。旧版读写格式不兼容。
+    private const val PROTOCOL_VERSION = "2"
 
     @JvmField
     val CHANNEL: SimpleChannel = NetworkRegistry.newSimpleChannel(

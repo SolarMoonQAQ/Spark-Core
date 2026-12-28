@@ -36,7 +36,8 @@ object SparkPayloadRegister {
         visual.playToClient(CameraShakePayload.TYPE, CameraShakePayload.STREAM_CODEC, CameraShakePayload::handleInClient)
 
         val physics = event.registrar("physics")
-        physics.playToClient(SpreadingSoundPayload.TYPE, SpreadingSoundPayload.STREAM_CODEC, SpreadingSoundPayload::handler)
+        // 定点音效包末尾携带发声时的音速，独立协商该载荷的协议版本。
+        event.registrar("spreading_sound_2").playToClient(SpreadingSoundPayload.TYPE, SpreadingSoundPayload.STREAM_CODEC, SpreadingSoundPayload::handler)
         physics.playToClient(SpreadingSoundFadePayload.TYPE, SpreadingSoundFadePayload.STREAM_CODEC, SpreadingSoundFadePayload::handler)
         physics.playToClient(SpreadingSoundStopPayload.TYPE, SpreadingSoundStopPayload.STREAM_CODEC, SpreadingSoundStopPayload::handler)
         physics.playToClient(TerrainUpdatePayload.TYPE, TerrainUpdatePayload.STREAM_CODEC, TerrainUpdatePayload::handler)

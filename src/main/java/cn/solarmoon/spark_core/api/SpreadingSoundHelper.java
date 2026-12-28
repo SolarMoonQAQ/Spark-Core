@@ -39,6 +39,11 @@ public class SpreadingSoundHelper {
         INSTANCE.playSpreadingSoundFromPacket(level, uuid, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop);
     }
 
+    /** 网络包指定发声时的音速（格/秒）。 */
+    public static void playSpreadingSoundFromPacket(Level level, UUID uuid, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop, float soundSpeed) {
+        INSTANCE.playSpreadingSoundFromPacket(level, uuid, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop, soundSpeed);
+    }
+
     /**
      * 播放带音速延迟和多普勒效果的扩散音效，适用于定点播放的声音，双端可用
      *
@@ -58,6 +63,11 @@ public class SpreadingSoundHelper {
         return INSTANCE.playSpreadingSound(level, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop);
     }
 
+    /** 双端定点播放。末尾参数为当地音速（格/秒），无效值按默认音速处理。 */
+    public static UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, int fadeIn, int fadeOut, boolean loop, float soundSpeed) {
+        return INSTANCE.playSpreadingSound(level, soundEvent, soundType, position, speed, pitch, volume, fadeIn, fadeOut, loop, soundSpeed);
+    }
+
     /**
      * 播放带音速延迟和多普勒效果的扩散音效，适用于定点播放的声音，双端可用
      *
@@ -72,6 +82,11 @@ public class SpreadingSoundHelper {
      */
     public static UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume) {
         return INSTANCE.playSpreadingSound(level, soundEvent, soundType, position, speed, pitch, volume, 0, 0, false);
+    }
+
+    /** 播放一次定点音效。速度向量描述声源运动，末尾标量为当地音速（格/秒）。 */
+    public static UUID playSpreadingSound(Level level, SoundEvent soundEvent, SoundSource soundType, Vec3 position, Vec3 speed, float pitch, float volume, float soundSpeed) {
+        return playSpreadingSound(level, soundEvent, soundType, position, speed, pitch, volume, 0, 0, false, soundSpeed);
     }
 
     /**

@@ -92,9 +92,7 @@ public abstract class SoundEngineMixin implements ISoundEngineMixin {
 
                     // 如果是第一个到达的波面且实例尚未播放，则开始播放
                     if (!instance.isPlaying && point == reachedPoints.get(0)) {
-                        //预初始化音调音量
-                        instance.setVolume(spark_core$calculateVolume(instance));
-                        instance.setPitch(spark_core$calculatePitch(instance));
+                        // play 通过 calculatePitch / calculateVolume 计算一次，保留波面源音高与音量。
                         instance.preparePlayback();
                         this.play(instance);
                         instance.isPlaying = true;
@@ -170,9 +168,6 @@ public abstract class SoundEngineMixin implements ISoundEngineMixin {
 
         // 多普勒因子
         // Doppler factor
-        return (1.0f + relativeSpeed / SpreadingSoundInstance.getSoundSpeed(
-                sourcePos.scale(0.5)
-                        .add(Minecraft.getInstance().gameRenderer.getMainCamera().getPosition().scale(0.5)),
-                Minecraft.getInstance().level)) * sound.getPitch();
+        return sound.dopplerFactor(relativeSpeed) * sound.getPitch();
     }
 }

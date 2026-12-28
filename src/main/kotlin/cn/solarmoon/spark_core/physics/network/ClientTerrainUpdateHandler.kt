@@ -38,7 +38,8 @@ object ClientTerrainUpdateHandler {
             payload.volume(),
             payload.fadeIn(),
             payload.fadeOut(),
-            payload.loop()
+            payload.loop(),
+            payload.soundSpeed()
         )
     }
 
