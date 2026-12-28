@@ -331,7 +331,7 @@ abstract class PhysicsLevel(
                     dynamicRepeat,
                     skippedRequests,
                     consecutiveSkips,
-                    world.pcoList.size,
+                    world.countRigidBodies(),
                     mcLevel.chunkSource.loadedChunksCount
                 )
                 overloadWarnCooldown = 100
@@ -349,7 +349,7 @@ abstract class PhysicsLevel(
                 tickCount,
                 (smoothedStepTime / 1_000_000).toInt(),
                 dynamicRepeat * 100 / baseStep,
-                world.pcoList.size,
+                world.countRigidBodies(),
                 terrainManager.getStats(),
                 mcLevel.chunkSource.loadedChunksCount
             )
@@ -375,8 +375,8 @@ abstract class PhysicsLevel(
         val buildBoxes = mutableListOf<AABB>()
         val activationBoxes = mutableListOf<AABB>()
 
-        // 遍历所有刚体，更新其状态
-        world.pcoList.forEach {
+        // 遍历所有碰撞对象，更新其状态
+        world.forEachCollisionObject {
             it.triggerEvent(PhysicsBodyEvent.Tick)
             stateOf(it).update()
             // 收集所有需要激活地形的刚体的包围盒
@@ -528,7 +528,7 @@ abstract class PhysicsLevel(
     }
 
     override fun prePhysicsTick(space: PhysicsSpace, timeStep: Float) {
-        world.pcoList.forEach { pco ->
+        world.forEachCollisionObject { pco ->
             pco.isColliding = false
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Pre())
         }
@@ -542,7 +542,7 @@ abstract class PhysicsLevel(
     }
 
     override fun physicsTick(space: PhysicsSpace, timeStep: Float) {
-        world.pcoList.forEach { pco ->
+        world.forEachCollisionObject { pco ->
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Post())
         }
         NeoForge.EVENT_BUS.post(PhysicsLevelTickEvent.Post(this))
