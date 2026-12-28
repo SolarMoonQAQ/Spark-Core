@@ -59,6 +59,7 @@ internal class IKSolveContext(
         private set
     private var bestPole = -1f
     private var bestDeviation = Float.POSITIVE_INFINITY
+    private var bestReached = false
     val axis = AxisStep(this)
     val limb = TwoBoneStep(this)
 
@@ -98,6 +99,7 @@ internal class IKSolveContext(
         bestScore = Float.POSITIVE_INFINITY
         bestPole = -1f
         bestDeviation = Float.POSITIVE_INFINITY
+        bestReached = false
         // 中断后，之前的弯曲面也不应影响新一次伸手。
         if (chain.bendStep != stepNumber - 1) chain.previousBend.zero()
         val budget = chain.iterationBudget ?: if (useDls) 6 else settings.maxIterations
@@ -315,7 +317,7 @@ internal class IKSolveContext(
         return score
     }
 
-    /** 返回当前候选的分数，最优值按实际姿态另存。 */
+    /** 返回当前候选的任务代价。DLS 在达标候选之间优先保留更接近本步动画的姿态。 */
     fun consider(chain: IKChain): Float {
         var score = taskError()
         var deviation = 0f
@@ -328,7 +330,16 @@ internal class IKSolveContext(
         if (!score.isFinite()) return Float.POSITIVE_INFINITY
         val pole = if (chain.hasPole && usePosition && chain.elbow >= 0) limb.poleScore(chain) else 0f
         val tie = abs(score - bestScore) < 1e-11f
-        if ((!tie && score < bestScore) || tie && (pole > bestPole || pole == bestPole && deviation < bestDeviation)) {
+        val hit = useDls && reached()
+        val better = when {
+            hit != bestReached -> hit
+            hit && deviation != bestDeviation -> deviation < bestDeviation
+            !tie -> score < bestScore
+            pole != bestPole -> pole > bestPole
+            else -> deviation < bestDeviation
+        }
+        if (better) {
+            bestReached = hit
             bestScore = score
             bestDeviation = deviation
             bestPole = pole

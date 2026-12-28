@@ -33,6 +33,71 @@ class IKDampedLeastSquaresTest {
     })
     private val hand = SkeletonAnchor(2, Matrix4f().translation(0f, -.29659656f, 0f))
 
+    @Test
+    fun aWarmHitRedistributesCorrectionAfterTheAnimationLeavesALimit() {
+        // 三根同轴转轴只约束总角度。首轴离开上限后，最小平方修正应由三轴均分。
+        val first = JointDefinition.of(JointAxis(z, upper = .2f))
+        val free = JointDefinition.of(JointAxis(z))
+        val rig = SkeletonInstance(Skeleton(listOf(
+            SkeletonNode("a", joint = first), SkeletonNode("b", 0, free), SkeletonNode("c", 1, free)
+        )))
+        val tip = SkeletonAnchor(2, Matrix4f().translation(1f, 0f, 0f))
+        val chain = rig.bind(tip)
+        val target = IKTarget(Vector3f(x).rotateZ(.48f), Quaternionf().rotateZ(.48f))
+        fun solve(a: Float, b: Float) {
+            rig.beginStep()
+            rig.basePose.coordinates(0)[0] = a
+            rig.basePose.coordinates(1)[0] = b
+            rig.basePose.compose(0)
+            rig.basePose.compose(1)
+            rig.submit(chain, target)
+            rig.solve()
+            assertTrue(rig.result(chain).converged)
+            assertTrue(rig.pose.coordinates(0)[0] <= .2f)
+            assertEquals(a, rig.basePose.coordinates(0)[0])
+            assertEquals(b, rig.basePose.coordinates(1)[0])
+        }
+        solve(.18f, 0f)
+        assertEquals(.2f, rig.pose.coordinates(0)[0], .001f)
+        // 保持总角度。上一帧修正叠加到新动画仍命中，单靠末端误差不会撤回多余扭转。
+        repeat(4) {
+            solve(0f, .18f)
+            assertTrue(rig.result(chain).warmStarted)
+        }
+        for (i in 0..2) {
+            assertEquals(.1f, rig.pose.coordinates(i)[0] - rig.basePose.coordinates(i)[0], .001f)
+        }
+        solve(.1f, .38f)
+        assertEquals(0, rig.result(chain).iterations)
+        for (i in 0..2) assertFalse(rig.isChanged(i))
+    }
+
+    @Test
+    fun ballCorrectionUsesTheShortArcInItsRotatedMount() {
+        // 球关节局部 -X 与父铰链 Z 同向。给相同旋转的两个四元数符号应得到相同姿态。
+        val mount = Matrix4f().rotateY(rad(90.0))
+        val rig = SkeletonInstance(Skeleton(listOf(
+            SkeletonNode("hinge", joint = JointDefinition.of(JointAxis(z, upper = .2f))),
+            SkeletonNode("ball", 0, JointDefinition.BALL, mount)
+        )))
+        val anchor = SkeletonAnchor(1, Matrix4f().translation(0f, 1f, 0f))
+        val task = rig.bind(anchor)
+        val target = IKTarget(Vector3f(y).rotateZ(.38f), Quaternionf().rotateZ(.38f).rotateY(rad(90.0)))
+        repeat(6) { k ->
+            rig.beginStep()
+            rig.basePose.coordinates(0)[0] = if (k == 0) .18f else 0f
+            rig.basePose.compose(0)
+            val input = rig.basePose.rotation(1)
+            if (k > 0) input.rotationX(-.18f)
+            if (k % 2 == 1) input.set(-input.x, -input.y, -input.z, -input.w)
+            rig.submit(task, target)
+            rig.solve()
+            assertTrue(rig.result(task).converged)
+        }
+        assertEquals(.1f, rig.pose.coordinates(0)[0], .001f)
+        assertTrue(angle(Quaternionf().rotationX(-.28f), rig.pose.rotation(1)) < .001f)
+    }
+
     private fun trajectory(): Array<IKTarget> {
         val actual = SkeletonPose(arm)
         return Array(128) { k ->

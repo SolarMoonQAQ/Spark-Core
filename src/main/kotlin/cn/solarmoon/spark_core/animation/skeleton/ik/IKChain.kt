@@ -8,7 +8,15 @@ import org.joml.Quaternionfc
 import org.joml.Vector3f
 import org.joml.Vector3fc
 
-/** 位置、完整挂点朝向和弯曲参考点都在同一个骨架空间。提交时复制可变参数。 */
+/**
+ * 挂点任务。向量和四元数在提交时复制，可在两次提交之间更新同一组对象。
+ *
+ * @param position 骨架空间的目标位置。null 或零权重关闭位置任务。
+ * @param rotation 骨架空间的目标朝向，包含挂点自身的局部旋转。null 或零权重关闭朝向任务。
+ * @param positionWeight 基础挂点位置到请求位置的插值比例，提交时限制在 0 到 1。
+ * @param rotationWeight 基础挂点朝向到请求朝向的最短弧插值比例，提交时限制在 0 到 1。
+ * @param pole 骨架空间的弯曲参考点。显式指定时使用几何或坐标下降路径。
+ */
 class IKTarget @JvmOverloads constructor(
     val position: Vector3fc? = null,
     val rotation: Quaternionfc? = null,
@@ -17,9 +25,17 @@ class IKTarget @JvmOverloads constructor(
     val pole: Vector3fc? = null
 )
 
+/** 绑定策略。实际求解还取决于当步目标分量、关节权重和可写轴。 */
 enum class IKStrategy {
     SINGLE, TWO_BONE, CCD,
-    /** 多轴旋转链默认使用阻尼最小二乘。保留几何解与 CCD 处理退化和不支持的任务。 */
+    /**
+     * 多轴旋转链的阻尼最小二乘。对有位置目标、无 pole 且参与节点均为满权重的任务，
+     * 利用冗余自由度局部最小化相对本步基础动画的旋转修正。显式轴按连续弧度计，
+     * 自由球关节按最短旋转角计。命中容差的候选优先，预算耗尽时返回已找到的最佳候选。
+     *
+     * 简单双节定位可直接解析。显式 pole、部分参与权重、可写滑轨和单独的朝向任务
+     * 走几何或坐标下降路径。历史修正只提供初值，切换解分支时不保证跨步连续。
+     */
     DLS
 }
 
@@ -27,7 +43,12 @@ enum class IKStatus {
     INACTIVE, CONVERGED, NO_DOF, CONFLICT, INVALID_INPUT, UNSUPPORTED_TRANSFORM, STALLED, ITERATION_LIMIT
 }
 
-/** 每个绑定复用一个结果，读数有效到下次 beginStep。误差缺省表示该分量未求解。 */
+/**
+ * 每个绑定复用一个结果，读数有效到下次 beginStep。位置误差用骨架长度单位，角度误差用弧度。
+ * [positionError] 和 [rotationError] 相对插值后的有效目标，[requestedPositionError] 和
+ * [requestedRotationError] 相对原始请求。未测量的分量为 null。
+ * @property strategy 绑定时选择的策略，包含该策略内部的回退路径。
+ */
 class IKSolveResult internal constructor(val strategy: IKStrategy) {
     var status = IKStatus.INACTIVE
         internal set
@@ -61,6 +82,14 @@ class IKSolveResult internal constructor(val strategy: IKStrategy) {
     }
 }
 
+/**
+ * 骨架实例的数值求解设置。DLS 在有效目标的两项容差内优先保留基础动画。
+ *
+ * @param positionTolerance 挂点位置容差，单位与骨架坐标相同。
+ * @param rotationTolerance 挂点朝向最短弧容差，单位为弧度。
+ * @param maxIterations 单个任务每步的迭代上限，逐链预算见 [IKChain.iterationBudget]。
+ * @param minImprovement 判断迭代停滞的无量纲平方误差改善阈值。
+ */
 class IKSettings @JvmOverloads constructor(
     val positionTolerance: Float = 1e-3f,
     val rotationTolerance: Float = Math.toRadians(0.5).toFloat(),

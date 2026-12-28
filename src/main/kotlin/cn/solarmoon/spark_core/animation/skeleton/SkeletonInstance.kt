@@ -7,19 +7,36 @@ import cn.solarmoon.spark_core.animation.skeleton.ik.IKSolveResult
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKStrategy
 import cn.solarmoon.spark_core.animation.skeleton.ik.IKTarget
 
-/** 单线程使用的运行时。绑定长期复用，目标在每个子步重新提交。 */
+/**
+ * 单线程使用的骨架运行时。用 [bind] 创建可复用的任务，每个采样步依次调用
+ * [beginStep]、填写 [basePose] 及可选的 [ikWeights]、[submit]、[solve]，再读 [pose] 和 [result]。
+ *
+ * [basePose] 应来自本步动画或宿主给出的参考姿态。将上次 [pose] 复制回来会改变本步的优化目标。
+ * 热启动由 [IKChain.warmStart] 管理，宿主无需保存关节修正。
+ */
 class SkeletonInstance @JvmOverloads constructor(
     val skeleton: Skeleton,
     val settings: IKSettings = IKSettings()
 ) {
+    /** 求解输入。填写显式关节的 [SkeletonPose.coordinates] 后，对该节点调用 [SkeletonPose.compose]。 */
     val basePose = SkeletonPose(skeleton)
+    /** 最近一次 [solve] 的输出。待下一步仍需使用时，先用 [SkeletonPose.copyFrom] 留存。 */
     val pose = SkeletonPose(skeleton)
+    /**
+     * 按骨架节点索引设置的本步参与权重。零保持动画局部姿态，中间值惩罚偏离，1 允许充分参与。
+     * 满权重的冗余旋转链使用 DLS 时，在末端容差内优先减少相对 [basePose] 的关节修正。
+     * 末端任务的淡入淡出使用 [IKTarget.positionWeight] 和 [IKTarget.rotationWeight]。
+     */
     val ikWeights = FloatArray(skeleton.size) { skeleton.nodes[it].ikWeight }
     private val bindings = LinkedHashSet<IKChain>()
     private val queue = ArrayList<IKChain>()
     private val step = IKSolveContext(basePose, pose, ikWeights, settings)
 
-    /** root 为最高参与节点，含其入关节。省略时一直追溯到当前树根。 */
+    /**
+     * 绑定从 [root] 到 [effector] 的路径，包含根的入关节。根索引 -1 表示追溯到所属树根。
+     * [positionOnly] 为 true 时仅接受位置任务。[strategy] 留空按骨架自动选择，见 [IKStrategy]。
+     * 返回的任务只能在本实例使用，直至 [unbind] 或 [clearBindings]。
+     */
     @JvmOverloads
     fun bind(
         effector: SkeletonAnchor,
@@ -41,6 +58,7 @@ class SkeletonInstance @JvmOverloads constructor(
         pose.copyFrom(basePose)
     }
 
+    /** 清空本步提交和结果，将 [basePose] 与 [ikWeights] 恢复到骨架定义的初值。保留绑定。 */
     fun beginStep() {
         beginOverwrite()
         basePose.reset()
@@ -59,7 +77,7 @@ class SkeletonInstance @JvmOverloads constructor(
         step.nextStep()
     }
 
-    /** 同一任务重复提交时更新参数，保留第一次提交的先后次序。 */
+    /** 提交时复制目标数值，可复用目标和向量。同一任务重复提交时更新参数，保留第一次提交的先后次序。 */
     fun submit(chain: IKChain, target: IKTarget) {
         require(chain in bindings) { "IK binding is stale or belongs to another instance" }
         if (!chain.submitted) queue.add(chain)
