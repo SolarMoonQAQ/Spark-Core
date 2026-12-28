@@ -21,6 +21,8 @@ java {
     }
 }
 
+val gameTestRunDir = layout.buildDirectory.dir("gametest-run")
+
 legacyForge {
     version = "${project.property("minecraft_version")}-${project.property("forge_version")}"
 
@@ -39,7 +41,7 @@ legacyForge {
 
     runs {
         configureEach {
-            gameDirectory = project.file("run")
+            gameDirectory = if (name == "gameTestServer") gameTestRunDir.get().asFile else project.file("run")
             systemProperty("forge.logging.markers", "REGISTRIES")
             systemProperty("forge.logging.console.level", "info")
         }
@@ -283,13 +285,16 @@ tasks.named<Test>("test") {
     }
 }
 
-// Forge 1.20.1 的 GameTest 从运行目录的 gameteststructures/*.snbt 读取结构，而不是从模组资源自动发现。
-val prepareGameTestStructures = tasks.register<Copy>("prepareGameTestStructures") {
-    from("src/main/resources/data/spark_core/gameteststructures")
-    into(layout.projectDirectory.dir("run/gameteststructures"))
+// 每次使用独立的超平坦世界，避免自然地形遮蔽天光。保留测试配置和日志。
+val prepareGameTestStructures = tasks.register<Sync>("prepareGameTestStructures") {
+    into(gameTestRunDir)
+    from("src/main/resources/data/spark_core/gameteststructures") { into("gameteststructures") }
+    from("src/gametest/server.properties")
+    preserve { exclude("world/**", "gameteststructures/**", "server.properties") }
+    outputs.upToDateWhen { false }
 }
 
-tasks.named("runGameTestServer") {
+tasks.matching { it.name == "prepareGameTestServerRun" || it.name == "runGameTestServer" }.configureEach {
     dependsOn(prepareGameTestStructures)
 }
 
@@ -307,7 +312,8 @@ tasks.named<ProcessResources>("processResources") {
         "mod_authors" to project.property("mod_authors"),
         "mod_credits" to project.property("mod_credits"),
         "mod_description" to project.property("mod_description"),
-        "kotlinforforge_version" to project.property("kotlinforforge_version")
+        "kotlinforforge_version" to project.property("kotlinforforge_version"),
+        "voxel_carve_version" to project.property("voxel_carve_version")
     )
     inputs.properties(replaceProperties)
     filesMatching(listOf("META-INF/mods.toml", "pack.mcmeta")) {
