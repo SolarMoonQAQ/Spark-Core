@@ -228,7 +228,12 @@ class IKChain internal constructor(
             field = value
         }
 
-    /** DLS 默认开启。可在骨架所属线程切换，关闭会清除跨步修正。 */
+    /**
+     * 允许把上一步的局部关节修正叠加到本步动画，作为迭代初值。DLS 默认开启。
+     * 修正不随时间外推，求解仍以本步动画为姿态参考。连续目标下，DLS 用尽预算时
+     * 得到的有效进展也可在下一步继续。切换跟踪对象或瞬移时可调用 [clearHistory]。
+     * 在骨架所属线程切换，关闭会清除历史。
+     */
     var warmStart = strategy == IKStrategy.DLS
         set(value) {
             if (!value) corrections.invalidate()

@@ -217,26 +217,16 @@ internal class IKSolveContext(
         return if (writableNodes > 0) null else IKStatus.NO_DOF
     }
 
-    /** 只在解析解仍需迭代时试用旧修正。未通过本步评分时恢复原来的最佳候选。 */
+    /** 在本步动画上试用上一步局部修正。仍按本步约束和动画偏差评分，历史只提供初值。 */
     fun tryWarmStart(chain: IKChain): Boolean {
         val corrections = chain.corrections
         if (!canWarmStart || reached() || !corrections.matches(this, chain, active, stepNumber)) return false
         start(chain, corrections)
         val before = bestScore
         // 上一步预算不足时可能还远离目标。只要目标连续且实际 FK 优于本步初值，
-        // 就可以从这份局部修正继续。未收敛的修正不外推。
-        val residual = taskError()
-        if (corrections.unfinished) {
-            if (residual < before) consider(chain)
-        } else if (residual <= sq(0.1f)) {
-            // 常规热启动要求误差范数小于 5%，且至少比本步已有候选减半。
-            val threshold = minOf(before * sq(0.5f), sq(0.05f))
-            if (residual < threshold) consider(chain)
-            if (corrections.canPredict && !reached()) {
-                start(chain, corrections, true)
-                if (taskError() < minOf(residual, threshold)) consider(chain)
-            }
-        }
+        // 就可以从这份局部修正继续。常规热启动要求归一化误差范数小于 5% 且至少减半。
+        val threshold = if (corrections.unfinished) before else minOf(before * sq(0.5f), sq(0.05f))
+        if (taskError() < threshold) consider(chain)
         restoreBest(chain)
         chain.result.warmStarted = bestScore < before
         if (chain.result.warmStarted && useDls && chain.rules.simple && chain.iterationBudget == null) {
@@ -245,12 +235,12 @@ internal class IKSolveContext(
         return chain.result.warmStarted
     }
 
-    fun start(chain: IKChain, corrections: IKCorrections? = null, predict: Boolean = false) {
+    fun start(chain: IKChain, corrections: IKCorrections? = null) {
         for (k in chain.path.indices) {
             val i = chain.path[k]
             copyLocal(base, pose, i)
             if (active[i] != 0) {
-                corrections?.apply(pose, k, i, predict)
+                corrections?.apply(pose, k, i)
                 val axes = skeleton.nodes[i].joint.axes
                 val coordinates = pose.coordinates(i)
                 for (j in axes.indices) {

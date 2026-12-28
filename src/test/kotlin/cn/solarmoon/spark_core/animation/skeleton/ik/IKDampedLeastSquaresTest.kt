@@ -34,6 +34,32 @@ class IKDampedLeastSquaresTest {
     private val hand = SkeletonAnchor(2, Matrix4f().translation(0f, -.29659656f, 0f))
 
     @Test
+    fun retractionAfterNearExtensionKeepsTheSameReachableBend() {
+        // 等长双杆，两个铰链的角度为 -θ/2 和 θ 时，末端在 (cos(θ/2), 0)。
+        // 接近伸直后目标折返，沿用上步修正可以保持正侧，线性外推会越过直线。
+        val rig = SkeletonInstance(Skeleton(listOf(
+            SkeletonNode("base", joint = JointDefinition.of(JointAxis(z, reference = -.6f))),
+            SkeletonNode("link", 0, JointDefinition.of(JointAxis(z, lower = -.22f, reference = 1.2f)),
+                Matrix4f().translation(.5f, 0f, 0f))
+        )))
+        val end = SkeletonAnchor(1, Matrix4f().translation(.5f, 0f, 0f))
+        val chain = rig.bind(end, strategy = IKStrategy.DLS).apply { iterationBudget = rig.settings.maxIterations }
+        val bends = floatArrayOf(.70f, .40f, .11f, .18f, .35f)
+        for ((index, bend) in bends.withIndex()) {
+            rig.beginStep()
+            val target = Vector3f(cos(bend / 2), 0f, 0f)
+            rig.submitPosition(chain, target)
+            rig.solve()
+            val result = rig.result(chain)
+            val actual = rig.pose.coordinates(1)[0]
+            assertTrue(result.converged, "bend=$bend error=${result.positionError}")
+            assertEquals(index > 0, result.warmStarted, "bend=$bend")
+            assertTrue(actual > 0f, "bend=$bend actual=$actual")
+            assertEquals(1.2f, rig.basePose.coordinates(1)[0])
+        }
+    }
+
+    @Test
     fun aWarmHitRedistributesCorrectionAfterTheAnimationLeavesALimit() {
         // 三根同轴转轴只约束总角度。首轴离开上限后，最小平方修正应由三轴均分。
         val first = JointDefinition.of(JointAxis(z, upper = .2f))

@@ -13,10 +13,8 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
     }
     private val offsets = Array(chain.size) { k ->
         val count = skeleton.nodes[chain.node(k)].joint.axes.size
-        if (count > 0) FloatArray(count * 2) else null
+        if (count > 0) FloatArray(count) else null
     }
-    var canPredict = false
-        private set
     var unfinished = false
         private set
     private val goal = Vector3f()
@@ -27,14 +25,11 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
 
     fun invalidate() {
         previous = Long.MIN_VALUE
-        canPredict = false
         unfinished = false
     }
 
     fun record(step: IKSolveContext, chain: IKChain, active: IntArray, number: Long) {
         previous = number
-        canPredict = false
-        val predict = chain.result.warmStarted && !unfinished
         unfinished = step.useDls && !chain.result.converged
         if (unfinished) {
             goal.set(step.goal)
@@ -53,13 +48,8 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
             val delta = offsets[k] ?: continue
             val current = step.pose.coordinates(i)
             val base = step.base.coordinates(i)
-            // 前半段为本步修正，后半段按连续两步的差值外推。只有连续跟踪时才试用外推值。
-            for (j in current.indices) {
-                val v = current[j] - base[j]
-                delta[j + current.size] = v + (v - delta[j])
-                delta[j] = v
-            }
-            if (predict && !unfinished) canPredict = true
+            // 接近伸直时，外推修正可能越过奇异姿态，末端误差更小却落入另一侧解。
+            for (j in current.indices) delta[j] = current[j] - base[j]
         }
     }
 
@@ -77,11 +67,10 @@ internal class IKCorrections(chain: IKChain, skeleton: Skeleton) {
         return true
     }
 
-    fun apply(pose: SkeletonPose, k: Int, i: Int, predict: Boolean) {
+    fun apply(pose: SkeletonPose, k: Int, i: Int) {
         rotations[k]?.let { pose.rotation(i).premul(it).normalize() }
         val delta = offsets[k] ?: return
         val coordinates = pose.coordinates(i)
-        val start = if (predict) coordinates.size else 0
-        for (j in coordinates.indices) coordinates[j] += delta[start + j]
+        for (j in coordinates.indices) coordinates[j] += delta[j]
     }
 }
