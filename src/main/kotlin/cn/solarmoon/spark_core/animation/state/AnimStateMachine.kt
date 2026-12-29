@@ -30,6 +30,8 @@ class AnimStateMachine(
     tags: GameplayTagContainer? = null
 ) : StateGraphController(graph, children, variables, tags) {
 
+    override val molangContext get() = animatable.getMolangContext()
+
     /** 当前状态活跃的动画追踪列表（仅本层，不含子控） */
     internal val activeAnimInstances = mutableListOf<AnimInstance>()
 

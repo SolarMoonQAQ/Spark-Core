@@ -56,6 +56,8 @@ open class MultiAnimStateMachine(
     tags: GameplayTagContainer? = null
 ) : StateGraphController(graph, children, variables, tags) {
 
+    override val molangContext get() = contextProvider()
+
     /** 当前状态的活跃动画追踪列表（由 PlayAnimAction 维护，仅本机播放的动画） */
     val activeAnimInstances = mutableListOf<AnimInstance>()
 

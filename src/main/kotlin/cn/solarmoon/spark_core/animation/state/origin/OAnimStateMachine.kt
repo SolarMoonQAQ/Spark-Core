@@ -59,7 +59,7 @@ data class OAnimStateMachine(
 
             StateNode(
                 name = stateName,
-                transitions = os.transitions.map { (target, trigger) -> OTransitionTrigger.from(trigger).toTransition(target) },
+                transitions = OTransitionTrigger.compile(os.transitions).getOrThrow(),
                 onEntry = buildList {
                     addAll(animActions)
                     os.onEntry.takeIf { it.value != "0" }?.let { add(MoLangAction(it)) }

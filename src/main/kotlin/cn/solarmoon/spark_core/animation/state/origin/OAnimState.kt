@@ -46,10 +46,7 @@ data class OAnimState(
                 OParticleEffect.CODEC.listOf().optionalFieldOf("particle_effects", listOf()).forGetter { it.particleEffects },
                 Codec.STRING.listOf().optionalFieldOf("sound_effects", listOf()).forGetter { it.soundEffects },
 
-                Codec.unboundedMap(Codec.STRING, JSMolangValue.CODEC).listOf().xmap(
-                    { groups -> groups.flatMap { it.toList() } },
-                    { entries -> entries.map { mapOf(it) } }
-                ).optionalFieldOf("transitions", emptyList()).forGetter { it.transitions },
+                OTransitionTrigger.LIST_CODEC.optionalFieldOf("transitions", emptyList()).forGetter { it.transitions },
 
                 Codec.FLOAT.optionalFieldOf("blend_transition", 0f).forGetter { it.blendTransition },
                 Codec.BOOL.optionalFieldOf("blend_via_shortest_path", false).forGetter { it.blendViaShortestPath }

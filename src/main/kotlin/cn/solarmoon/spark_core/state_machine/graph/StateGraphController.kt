@@ -2,6 +2,7 @@ package cn.solarmoon.spark_core.state_machine.graph
 
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.gas.GameplayTagContainer
+import cn.solarmoon.spark_core.molang.SparkMolangContext
 import ru.nsk.kstatemachine.event.Event
 import ru.nsk.kstatemachine.state.IState
 import ru.nsk.kstatemachine.state.initialState
@@ -32,6 +33,9 @@ open class StateGraphController @JvmOverloads constructor(
     val variables: StateVariableContainer = variables ?: StateVariableContainer()
     /** 标记型标签容器。若构造时传入外部容器则共享引用，否则自建独立实例。 */
     val tags: GameplayTagContainer = tags ?: GameplayTagContainer()
+
+    /** 由控制器实例提供本次转移的查询上下文。没有上下文时 MoLang 条件不成立。 */
+    open val molangContext: SparkMolangContext<*>? get() = null
 
     /** 变量容器是否自建（非共享），reset 时用于判断是否 clear */
     private val ownsVariables = variables == null
