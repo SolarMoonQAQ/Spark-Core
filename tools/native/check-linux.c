@@ -23,6 +23,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Expected a single-threaded double-precision Libbulletjme\n");
         return 1;
     }
-    printf("glibc=%s dlopen=OK double=true mt=false\n", gnu_get_libc_version());
+    if (!dlsym(lib, "Java_com_jme3_bullet_RotaryGraph_abi")
+            || !dlsym(lib, "Java_com_jme3_bullet_RotaryGraph_configure")
+            || !dlsym(lib, "Java_com_jme3_bullet_RotaryGraph_submit")
+            || !dlsym(lib, "Java_com_jme3_bullet_RotaryGraph_collect")) {
+        fprintf(stderr, "Missing rotary JNI functions\n");
+        return 1;
+    }
+    printf("glibc=%s dlopen=OK double=true mt=false rotary=true\n", gnu_get_libc_version());
     return 0;
 }

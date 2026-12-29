@@ -43,7 +43,7 @@ import com.jme3.bullet.util.NativeLibrary;
 import com.jme3.math.Vector3f;
 import jme3utilities.Validate;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
@@ -110,10 +110,9 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
     // fields
 
     /**
-     * list of registered tick listeners
+     * Each pre/post callback walks one snapshot. Only registration changes allocate.
      */
-    final private Collection<PhysicsTickListener> tickListeners
-            = new ArrayList<>(4);
+    private PhysicsTickListener[] tickListeners = new PhysicsTickListener[0];
     /**
      * time step (in seconds, &gt;0) ignored when maxSubSteps=0
      */
@@ -155,6 +154,7 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
      * type of contact-and-constraint solver (not null)
      */
     private SolverType solverType = SolverType.SI;
+    final RotaryGraph.Registry rotary = new RotaryGraph.Registry();
     /**
      * copy of the gravity-acceleration vector for newly-added bodies (default
      * is 9.81 in the -Y direction, approximating Earth-normal gravity in MKS
@@ -353,9 +353,11 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
      */
     public void addTickListener(PhysicsTickListener listener) {
         Validate.nonNull(listener, "listener");
-        assert !tickListeners.contains(listener);
-
-        tickListeners.add(listener);
+        assert !Arrays.asList(tickListeners).contains(listener);
+        int count = tickListeners.length;
+        PhysicsTickListener[] next = Arrays.copyOf(tickListeners, count + 1);
+        next[count] = listener;
+        tickListeners = next;
     }
 
     /**
@@ -421,8 +423,7 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
      * @return the count (&ge;0)
      */
     public int countTickListeners() {
-        int count = tickListeners.size();
-        return count;
+        return tickListeners.length;
     }
 
     /**
@@ -637,8 +638,14 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
     public void removeTickListener(PhysicsTickListener listener) {
         Validate.nonNull(listener, "listener");
 
-        boolean success = tickListeners.remove(listener);
-        assert success;
+        int index = Arrays.asList(tickListeners).indexOf(listener);
+        assert index >= 0;
+        if (index >= 0) {
+            PhysicsTickListener[] next = new PhysicsTickListener[tickListeners.length - 1];
+            System.arraycopy(tickListeners, 0, next, 0, index);
+            System.arraycopy(tickListeners, index + 1, next, index, next.length - index);
+            tickListeners = next;
+        }
     }
 
     /**
@@ -971,6 +978,7 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
      */
     @Override
     public void destroy() {
+        rotary.clear(this);
         super.destroy();
 
         for (PhysicsCharacter character : characterMap.values()) {
@@ -1228,6 +1236,7 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
     private void postTick(float timeStep) {
         assert NativeLibrary.jniEnvId() == jniEnvId() : "wrong thread";
 
+        rotary.after(this);
         for (PhysicsTickListener listener : tickListeners) {
             listener.physicsTick(this, timeStep);
         }
@@ -1244,6 +1253,7 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
         for (PhysicsTickListener listener : tickListeners) {
             listener.prePhysicsTick(this, timeStep);
         }
+        rotary.before(this);
     }
 
     /**

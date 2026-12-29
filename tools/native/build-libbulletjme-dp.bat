@@ -60,7 +60,7 @@ if errorlevel 1 (
 echo === cl ===
 rem /MT: static CRT, matching the prebuilt Libbulletjme DLLs (they import no MSVCP140)
 if defined PROFILE_DEFINE echo Quickprof enabled
-cl /nologo /c /MP /EHsc /MT /O2 /Ob3 /DWIN32 /DNDEBUG /DBT_USE_DOUBLE_PRECISION %PROFILE_DEFINE% /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" /I"%NATIVE%\bullet3" /I"%NATIVE%\bullet3\BulletDynamics\Featherstone" /I"%NATIVE%\bullet3\LinearMath" /I"%NATIVE%\v-hacd\inc" /I"%NATIVE%\v-hacd\public" /I"%OUT%\jni" /Fo%OUT%\obj\ /Fd%OUT%\obj\ @"%OUT%\cpp.txt"
+cl /nologo /c /utf-8 /MP8 /EHsc /MT /O2 /Ob3 /DWIN32 /DNDEBUG /DBT_USE_DOUBLE_PRECISION %PROFILE_DEFINE% /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" /I"%NATIVE%\bullet3" /I"%NATIVE%\bullet3\BulletDynamics\Featherstone" /I"%NATIVE%\bullet3\LinearMath" /I"%NATIVE%\v-hacd\inc" /I"%NATIVE%\v-hacd\public" /I"%OUT%\jni" /Fo%OUT%\obj\ /Fd%OUT%\obj\ @"%OUT%\cpp.txt"
 if errorlevel 1 (
   echo cl failed
   exit /b 1

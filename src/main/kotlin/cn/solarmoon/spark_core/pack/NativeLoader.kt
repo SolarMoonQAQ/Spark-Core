@@ -17,6 +17,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.concurrent.TimeUnit
 
 object NativeLoader {
@@ -283,48 +285,62 @@ object NativeLoader {
             platformPath,
             archPath
         )
-        val targetFile = targetDir.resolve(libFileName)
-        try {
-            extractNativeFile(sourceFile, targetFile, verifyContent = true)
+        return try {
+            cacheBulletLibrary(sourceFile, targetDir, libFileName).toAbsolutePath().toString()
         } catch (e: Exception) {
             throw ModLoadingException(ModLoadingIssue.error(
-                "无法解压Native库文件到临时目录: $targetFile（源: $sourceFile，原因: ${e.message}）"
+                "无法解压Native库文件到临时目录: $targetDir（源: $sourceFile，原因: ${e.message}）"
             ))
         }
+    }
 
-        return targetFile.toAbsolutePath().toString()
+    /** 并行启动的游戏、服务端和测试进程可加载不同的双精度构件。已映射的 Windows DLL 不可覆盖。 */
+    internal fun cacheBulletLibrary(source: Path, directory: Path, name: String): Path {
+        val content = Files.readAllBytes(source)
+        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content))
+        val target = directory.resolve(hash).resolve(name)
+        extractNativeFile(source, target, content)
+        return target
     }
 
     /**
      * 将原生库复制到可供系统加载的磁盘路径。
      *
-     * Bullet 即使大小和时间戳未变也要核对内容，避免同版本补丁命中旧缓存。
+     * Bullet 按计算缓存目录时读取的字节写入，避免开发目录在加载期间发生变化。
      * 需要更新时先复制到同目录的临时文件，
      * 再提交完整文件，避免并行启动时读到只复制了一部分的库。
      *
      * @param source 开发目录或模组 JAR 内的库文件
      * @param target 磁盘缓存中的目标文件
+     * @param content 按内容分目录的 Bullet 库快照。FMOD 使用源文件时间戳。
      */
-    private fun extractNativeFile(source: Path, target: Path, verifyContent: Boolean = false) {
-        if (Files.isRegularFile(target) && Files.size(source) == Files.size(target) &&
-            (if (verifyContent) Files.mismatch(source, target) == -1L
-             else Files.getLastModifiedTime(source) <= Files.getLastModifiedTime(target))
-        ) return
+    private fun extractNativeFile(source: Path, target: Path, content: ByteArray? = null) {
+        if (Files.isRegularFile(target)) {
+            if (content != null) {
+                if (Files.size(target) == content.size.toLong() && Files.readAllBytes(target).contentEquals(content)) return
+            } else if (Files.size(source) == Files.size(target) &&
+                Files.getLastModifiedTime(source) <= Files.getLastModifiedTime(target)) return
+        }
 
         val directory = Files.createDirectories(target.parent)
         val temp = Files.createTempFile(directory, "tmp_", null)
         try {
-            Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING)
+            if (content != null) Files.write(temp, content)
+            else Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING)
             // Windows 上已加载的 DLL 不能被覆盖；若源仅时间戳更新但字节完全一致，直接复用缓存，
             // 避免无谓的替换失败。
             if (Files.isRegularFile(target) && Files.size(target) == Files.size(temp) &&
                 Files.mismatch(temp, target) == -1L
             ) return
             try {
-                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                // 文件系统不支持原子移动时，提交已写完的临时文件。
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+                }
+            } catch (e: IOException) {
+                // 并行进程可能恰好在检查后提交并加载了同一份 DLL。
+                if (!Files.isRegularFile(target) || Files.mismatch(temp, target) != -1L) throw e
             }
         } finally {
             Files.deleteIfExists(temp)

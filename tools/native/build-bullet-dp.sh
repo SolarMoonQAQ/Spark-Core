@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Rebuild Spark's stock JNI surface with only the compound contact patch. No Gradle or publication.
+# Build the pinned Spark fork, including contact tolerance and rotary ABI 1.
 set -euo pipefail
 export LC_ALL=C
 here="$(cd "$(dirname "$0")" && pwd)"
 spark="$(cd "$here/../.." && pwd)"
 upstream="${LBJ_ROOT:-$spark/../Libbulletjme}"
-revision=f06cb29c87745558de04482e716a4aff7238807d
+revision="$(tr -d '\r\n' < "$here/libbulletjme.commit")"
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid Libbulletjme revision" >&2; exit 2; }
+git -C "$upstream" cat-file -e "$revision^{commit}" ||
+    { echo "Fetch spark/23.2.0 from Sweetzonzi/Libbulletjme or set LBJ_ROOT" >&2; exit 2; }
 jobs="${JOBS:-6}"
 target="${1:-linux}"
 install="${2:-}"
@@ -20,16 +23,15 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 git -C "$upstream" archive "$revision" src/main/native Android.mk Application.mk LICENSE | tar -xf - -C "$work"
 cd "$work"
-tr -d '\r' < "$here/libbulletjme-compound-contact-tolerance.patch" | git apply --no-index -
 src="$work/src/main/native"
 cp LICENSE "$out/Libbulletjme-LICENSE.txt"
 artifacts=()
 
 stage_library() {
     local platform="$1" arch="$2" so="$3" digest dir
-    # All 1064 Java_* symbols in the original Linux and Android 23.2.0 libraries.
+    # The 1064 stock JNI symbols plus the 4 RotaryGraph ABI 1 functions.
     digest=$(readelf -W --dyn-syms "$so" | awk '$7!="UND" && $8~/^Java_/{print $8}' | sort -u | sha256sum)
-    [[ "${digest%% *}" == 3d85f806de98847def7692f52c7c790126d003228c94cc3ed41a349188bba80e ]] ||
+    [[ "${digest%% *}" == 861519e5a6772323ba2cad533364c21bf2395f3f77f143c4e1cd98effbcc741a ]] ||
         { echo "Unexpected JNI exports in $platform/$arch" >&2; exit 1; }
     dir="$out/natives/bullet_dp/$platform/$arch"
     mkdir -p "$dir"

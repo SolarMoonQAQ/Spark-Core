@@ -269,15 +269,15 @@ val checkBulletNatives = tasks.register("checkBulletNatives") {
 // Source-file mode uses its own class loader. Compile the probe separately so System.load and
 // NativeLibrary share one application class loader, keeping the probe out of the mod JAR.
 val compileBulletContact = tasks.register<JavaCompile>("compileBulletContact") {
-    source(file("tools/native/NearContactRepro.java"))
+    source(file("tools/native/NearContactRepro.java"), file("tools/native/RotaryGraphRepro.java"))
     classpath = files(tasks.named<Jar>("jar").flatMap { it.archiveFile })
     destinationDirectory.set(layout.buildDirectory.dir("bullet-contact/classes"))
     javaCompiler.set(javaToolchains.compilerFor(java.toolchain))
 }
 
-val checkBulletContact = tasks.register<JavaExec>("checkBulletContact") {
+fun bulletProbe(taskName: String, entry: String, taskDescription: String) = tasks.register<JavaExec>(taskName) {
     group = "verification"
-    description = "在独立 JVM 验证当前平台的 Bullet 双精度、版本和 compound 近接触"
+    description = taskDescription
     val os = System.getProperty("os.name").lowercase()
     val arch = System.getProperty("os.arch").lowercase()
     val relative = when {
@@ -289,13 +289,21 @@ val checkBulletContact = tasks.register<JavaExec>("checkBulletContact") {
     onlyIf { relative != null }
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
     classpath = files(compileBulletContact.flatMap { it.destinationDirectory }, tasks.named<Jar>("jar").flatMap { it.archiveFile })
-    mainClass.set("NearContactRepro")
-    systemProperty("mm.native", file("src/main/resources/natives/bullet_dp/$relative").absolutePath)
+    mainClass.set(entry)
+    val binary = file("src/main/resources/natives/bullet_dp/$relative")
+    if (relative != null) inputs.file(binary)
+    systemProperty("mm.native", binary.absolutePath)
+    enableAssertions = true
     args("--verify")
 }
 
+val checkBulletContact = bulletProbe("checkBulletContact", "NearContactRepro",
+    "在独立 JVM 验证当前平台的 Bullet 双精度、版本和 compound 近接触")
+val checkBulletRotary = bulletProbe("checkBulletRotary", "RotaryGraphRepro",
+    "在独立 JVM 验证旋转传动、岛隔离和拆装角动量")
+
 tasks.named("check") {
-    dependsOn(checkBulletNatives, checkBulletContact)
+    dependsOn(checkBulletNatives, checkBulletContact, checkBulletRotary)
 }
 
 val fmodBindingVersion = "3.3.5"

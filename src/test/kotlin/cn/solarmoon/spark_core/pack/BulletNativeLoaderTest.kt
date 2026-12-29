@@ -2,11 +2,37 @@ package cn.solarmoon.spark_core.pack
 
 import com.jme3.system.Platform.Os
 import net.neoforged.fml.ModLoadingException
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
 
 class BulletNativeLoaderTest {
+    @Test
+    fun `同名同长度的不同物理库可并存且命中时核对内容`(@TempDir root: Path) {
+        val source = root.resolve("bulletjme.dll")
+        val cache = root.resolve("cache")
+        fun extract() = NativeLoader.cacheBulletLibrary(source, cache, "bulletjme.dll")
+        val first = byteArrayOf(1, 2, 3)
+        val second = byteArrayOf(1, 2, 4)
+        Files.write(source, first)
+        val a = extract()
+        Files.write(source, second)
+        val b = extract()
+        assertNotEquals(a, b)
+        assertArrayEquals(first, Files.readAllBytes(a))
+        assertArrayEquals(second, Files.readAllBytes(b))
+        Files.write(b, first)
+        assertEquals(b, extract())
+        assertArrayEquals(second, Files.readAllBytes(b))
+        Files.write(source, first)
+        assertEquals(a, extract())
+    }
+
     @Test
     fun `Android 启动器的架构别名选择 NDK ABI`() {
         for (arch in listOf("aarch64", "arm64", "arm64-v8a"))

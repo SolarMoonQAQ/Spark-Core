@@ -1,27 +1,30 @@
-# Libbulletjme 双精度构建与 compound 接触容差补丁
+# Libbulletjme 双精度构建、旋转约束与 compound 接触容差
 
-Spark-Core 随包提供 8 份单线程 Dp 库。版本统一为 Libbulletjme 23.2.0，固定提交
-`f06cb29c87745558de04482e716a4aff7238807d`。发布资源只从
+Spark-Core 随包提供 8 份单线程 Dp 库。基础版本为 Libbulletjme 23.2.0
+（`f06cb29c87745558de04482e716a4aff7238807d`）。Windows、Linux 和 Android 使用
+[Spark 分支](https://github.com/Sweetzonzi/Libbulletjme) 的 `spark/23.2.0`，
+构建输入锁定在 [libbulletjme.commit](libbulletjme.commit)。发布资源只从
 `src/main/resources/natives/bullet_dp/` 加载。缺少架构或 JNI 实测为单精度会中止加载。
 Android 与 Pojav 先按 Android 宿主识别，再选 NDK ABI，避免把自报 Linux 的 OpenJDK 引向 glibc 库。
+临时缓存按平台、架构与库内容的 SHA-256 分目录。不同游戏进程可以同时加载同名、不同内容的 Bullet DLL。
 
 | 平台 | 架构 | 来源 | 验证 |
 | --- | --- | --- | --- |
-| Windows | x86_64 | MSVC，含接触补丁 | JDK 21 台架 |
-| Linux | x86_64 | Clang 18，含接触补丁 | glibc 2.28 加载和 Ubuntu 24.04 JDK 21 台架 |
-| Linux | arm64 | 同一工具链交叉编译，含接触补丁 | QEMU 用户态加载，尚未真机运行 |
-| Android | arm64-v8a、armeabi-v7a、x86_64 | NDK r30，含接触补丁 | JNI 导出和精度函数静态检查，尚未真机运行 |
-| macOS | arm64、x86_64 | 上游 DpRelease，未打接触补丁 | 随包哈希检查 |
+| Windows | x86_64 | MSVC，接触补丁和旋转 ABI 1 | JDK 21 两项物理回归 |
+| Linux | x86_64 | Clang 18，接触补丁和旋转 ABI 1 | glibc 2.28 加载和 Ubuntu 24.04 JDK 21 两项物理回归 |
+| Linux | arm64 | 同一工具链交叉编译，接触补丁和旋转 ABI 1 | QEMU 用户态加载，尚未真机运行 |
+| Android | arm64-v8a、armeabi-v7a、x86_64 | NDK r30，接触补丁和旋转 ABI 1 | JNI 导出和精度函数静态检查，尚未真机运行 |
+| macOS | arm64、x86_64 | 上游 DpRelease，无接触补丁和旋转扩展 | 随包哈希检查 |
 
-[清单](bullet-dp.sha256)以资源目录为基准，记录全部 8 个文件的 SHA-256。正式构建只应用
-[接触补丁](libbulletjme-compound-contact-tolerance.patch)，不包含动力台架或 Quickprof 的 JNI 扩展。
-普通 Gradle 构建复用仓库中的库，无需下载或编译 native。
+[清单](bullet-dp.sha256)以资源目录为基准，记录全部 8 个文件的 SHA-256。普通 Gradle 构建复用随包库。
+重建时用同级的 Libbulletjme 仓库或设置 `LBJ_ROOT`。两个脚本都用 `git archive` 提取固定提交，
+该提交已包含[接触补丁](libbulletjme-compound-contact-tolerance.patch)，无需再应用。
+分支尚未推送时，在有基础提交的仓库中可用 `git fetch <bundle文件路径> refs/heads/spark/23.2.0`
+导入三个提交。先用 `git cat-file -e <锁定的提交>` 确认对象存在。无需切换分支。
 
 ## 在 WSL2 或 Linux 重建
 
-编译宿主为 x86-64 Linux。本机用 Ubuntu 24.04 和同级的
-[Libbulletjme](https://github.com/stephengold/Libbulletjme) 仓库，其他路径设置 `LBJ_ROOT`。
-脚本用 git archive 提取固定提交，在临时目录中应用补丁，退出时清理。上游工作树不受影响。
+编译宿主为 x86-64 Linux。本机用 Ubuntu 24.04。临时源码目录在脚本退出时清理。
 从 Spark-Core 根目录打开 PowerShell，按需要选一条。直接在 Linux 运行时去掉 `wsl.exe -d Ubuntu --`。
 
 ~~~powershell
@@ -37,11 +40,43 @@ wsl.exe -d Ubuntu -- bash tools/native/build-bullet-dp.sh all --install
 - [Linux 工具链](linux-sysroot.sh)将 [Debian 10.13 归档](https://www.debian.org/distrib/archive)的 7 个包按架构解到独立 sysroot。版本与 SHA-256 见[清单](linux-buster.sha256)。使用 Clang、LLD、glibc 2.28 和 GCC 8 的 C++ 头文件及运行库。旧版库只在构建和加载验证中使用，服务器继续使用自己的系统库。
 - Linux 的[加载检查](check-linux.c)使用目标的 glibc 2.28 动态加载器，立即解析动态符号并检查双精度与单线程标志。ARM64 在 QEMU 下执行。当前 Linux 两份文件的最高依赖为 GLIBC_2.17、GLIBCXX_3.4.22 和 CXXABI_1.3.11。验收下限取实际加载过的 glibc 2.28。尚未验证 glibc 2.17 和 musl。
 - Android 固定 NDK 30.0.16248370、API 24、Release、静态 libc++。优先用 `ANDROID_NDK_ROOT` 或 `ANDROID_HOME/ndk/30.0.16248370`。未提供时下载并校验 Linux 版 NDK r30。默认 WSL 缓存在 `~/.cache/spark-core/`，含 Linux 工具和 NDK 压缩包约 859 MiB。无需 sudo。Android 的 64 位构件 LOAD 段对齐为 16 KiB。
-- 脚本检查五份 ELF 的 1064 个 Java 导出名称与原版一致。Android 还逐 ABI 检查精度查询的返回常量。静态检查不能代替真机测试。发布前应验证 Pojav 装载、双精度位置往返、接触回调和台阶场景。Clang 对上游 btCollisionWorld.cpp 第 1139 行的 m_callbacks 初始化发出警告，接触补丁未改该处。
+- 脚本校验五份 ELF 的 1068 个 JNI 导出名，其中 1064 个来自上游，4 个来自旋转图。Android 还逐 ABI 检查精度查询的返回常量。发布前应在真机验证 Pojav 装载、双精度位置往返、接触回调和台阶场景。Clang 对上游 btCollisionWorld.cpp 第 1139 行的 m_callbacks 初始化发出警告，接触补丁未改该处。
 
 ## 回归检查
 
-`checkBulletNatives` 校验成品 JAR 中的平台集合和逐文件哈希。`checkBulletContact` 在 Windows x86-64 和 Linux x86-64、ARM64 上运行单独的 JVM，验证版本、精度、求解线程模式、近接触支撑和分离阈值。两者均接入 `check`。macOS 随包库仍未打补丁，暂不运行该平台的接触回归。
+`checkBulletNatives` 校验成品 JAR 的平台集合和逐文件哈希。`checkBulletContact` 验证版本、精度、求解线程模式、近接触支撑和分离阈值。`checkBulletRotary` 验证拆装、跨岛故障隔离、单轮接触反拖、双流、多源汇合、独立制动和限矩。三项均接入 `check`。物理回归在 Windows x86-64 和 Linux x86-64、ARM64 宿主上用独立 JVM 执行。
+
+## 旋转约束的 Java 接口
+
+[RotaryGraph](../../src/main/java/com/jme3/bullet/RotaryGraph.java) 属于物理线程。先检查
+`RotaryGraph.isSupported(space)`。只有带扩展的单线程双精度顺序冲量求解器支持安装。macOS 的标准库可运行基础物理。
+使用同一求解岛内的动态刚体，角系数均为 1。滚动轴必须自由，关闭该轴的电机、弹簧和限位。
+
+```java
+var rotor = new RotaryGraph.Rotor(0.30, 0.0);
+var b = new RotaryGraph.Builder();
+var engine = b.rotor(rotor, chassis, 1, 0, 0);
+var l = b.axle(leftJoint, 0, 1);
+var r = b.axle(rightJoint, 0, 1);
+var clutch = b.clutch(engine.times(1), l.times(-0.5), r.times(-0.5));
+var graph = b.attach(space);
+graph.ratio(clutch, 4);
+// 每个 prePhysicsTick 写入本子步控制量
+graph.torque(engine, 100);
+graph.capacity(clutch, 380);
+// physicsTick 收到本子步结果
+if (graph.status() == RotaryGraph.Status.SOLVED) {
+    double transmitted = graph.multiplier(clutch);
+    double leftImpulse = graph.impulse(l);
+    double relativeSpeed = graph.omega(engine);
+}
+```
+
+速比持续生效，源矩和容量每步默认零。给定速度行 C 和行冲量 p，图对端口交付 `−Cᵀp`。
+源转子绝对角动量的增量为 `torque × dt + graph.impulse(engine)`。源矩和端口冲量均给壳体反作用。
+图在首轮接触前给出驱动冲量，每轮接触后更新累计解，按差值施加。迭代次数有限时需要同时观察地面滑移与行残差。
+每图最多 128 个端口、128 行。用 `RotaryGraph.replace` 批量拆分或合并，并把同一 `Rotor` 交给后继图。
+单图可用 `close()` 注销。读取非成功结果会抛异常。完整可执行示例见 [RotaryGraphRepro.java](RotaryGraphRepro.java)。
 
 ## 问题
 
@@ -127,9 +162,14 @@ compound 时 wrapper 的 `getCollisionShape()` 可能是子 compound，补丁不
 
 ## Windows 构建
 
-```bat
-tools\native\build-libbulletjme-dp.bat <Libbulletjme 源码根> <输出目录>
+```powershell
+.\tools\native\build-bullet-dp.ps1
+.\tools\native\build-bullet-dp.ps1 -Install
+.\gradlew.bat --offline check
 ```
+
+在 Spark-Core 根目录运行，设置 JDK 21 的 `JAVA_HOME`。无参数时只在 `build/bullet-dp/` 下构建并运行两项物理回归。
+`-Install` 在验证通过后写入 Windows 资源和哈希。底层编译由 `build-libbulletjme-dp.bat` 执行。
 
 （同目录的 `build-libbulletjme-dpmt.bat` 保留供参考；因上游 Libbulletjme `DpMt` 在
 `jmeFilterCallback::needBroadphaseCollision` 中无锁读写共享 `m_pAttachEnv` 存在 OpenMP JNI 竞态，
@@ -148,8 +188,8 @@ sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
 等其他位置。**不要**用它覆盖下文安装章节里的发布 DLL。发布 DLL 的版本、字节数与 SHA256
 以[随包清单](bullet-dp.sha256)为准。
 
-请在临时目录解包上述固定提交的完整源码，在该目录应用接触补丁，再把该目录传给批处理。
-Windows 正式 DLL 的哈希与其他平台一起记录在 [bullet-dp.sha256](bullet-dp.sha256)。
+手工构建 Quickprof 时，将包含接触和旋转求解代码的固定提交解包到独立目录，传给批处理。
+正式构建使用 PowerShell 脚本从同一提交提取源码。
 
 | 参数 | 值 | 理由 |
 | --- | --- | --- |
@@ -160,9 +200,9 @@ Windows 正式 DLL 的哈希与其他平台一起记录在 [bullet-dp.sha256](bu
 
 ## 更新与退场
 
-Windows 验证后只更新对应的 DLL 和清单行。Linux 与 Android 使用上方安装命令。
-不要直接拿上游整包覆盖已打补丁的构件。上游合入等价修正后，先用独立探针复验所有平台，
-确认阈值、支撑和跨步接触均符合预期，再去掉本地补丁。保留成品清单和回归测试。
+升级 Libbulletjme 时，在分支合入上游修订并保留旋转求解扩展，同步 Java 声明和 JNI 头，
+更新固定提交，分平台重建。上游合入等价接触修正后，先用独立探针复验所有平台，
+确认阈值、支撑和跨步接触均符合预期，再去掉本地接触补丁。保留成品清单和两项物理回归。
 
 ## 消费方必须配合的部分
 
