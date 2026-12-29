@@ -76,6 +76,10 @@ public final class NearContactRepro {
         }
         System.load(Path.of(nativePath).toAbsolutePath().toString());
 
+        if (args.length == 1 && args[0].equals("--verify")) {
+            verifyPatchedLibrary();
+            return;
+        }
         System.out.printf(Locale.ROOT, "native : %s%n", nativePath);
         System.out.printf(Locale.ROOT, "         version %s%n", NativeLibrary.versionNumber());
         System.out.printf(Locale.ROOT,
@@ -111,6 +115,37 @@ public final class NearContactRepro {
         report("wheel compound, ground box", true, Ground.BOX);
         report("wheel plain, ground 256 boxes", false, Ground.SMALL_BOXES);
         report("wheel compound, ground 256 boxes", true, Ground.SMALL_BOXES);
+    }
+
+    // The sphere is over the junction of four tiles. Compare against the plain wheel on
+    // the SAME ground, since a tiled slab may have more contacts than a single box.
+    private static void verifyPatchedLibrary() {
+        if (!NativeLibrary.isDoublePrecision() || NativeLibrary.isThreadSafe()
+                || !NativeLibrary.expectedVersion.equals(NativeLibrary.versionNumber())) {
+            throw new AssertionError("Expected Libbulletjme " + NativeLibrary.expectedVersion + " Dp");
+        }
+        for (Ground ground : Ground.values()) {
+            for (double gap : GAPS) {
+                Sample plain = step(false, ground, gap, 1);
+                Sample wrapped = step(true, ground, gap, 1);
+                if (plain.points != wrapped.points
+                        || !(Math.abs(plain.impulse - wrapped.impulse) <= 0.01f)
+                        || !(Math.abs(plain.verticalVelocity - wrapped.verticalVelocity) <= 0.001f)
+                        || (gap <= 0.021 && wrapped.impulse <= 0f)
+                        || (ground == Ground.BOX && gap == 0.025 && wrapped.impulse <= 0f)
+                        || (gap >= 0.035 && (wrapped.points != 0 || wrapped.impulse != 0f))) {
+                    throw new AssertionError(ground + " gap=" + gap + " plain=" + plain + " wrapped=" + wrapped);
+                }
+            }
+            for (boolean wrapped : new boolean[]{false, true}) {
+                Sample second = step(wrapped, ground, 0.04, 2);
+                if (!(second.impulse > 0f)) {
+                    throw new AssertionError("Lost support on step 2: " + ground + " wrapped=" + wrapped);
+                }
+            }
+        }
+        System.out.println("Libbulletjme " + NativeLibrary.versionNumber()
+                + " Dp, compound contact regression passed on box and tiled ground");
     }
 
     private static void report(String label, boolean wheelCompound, Ground ground) {

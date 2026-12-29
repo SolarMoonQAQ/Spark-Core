@@ -10,6 +10,9 @@ plugins {
 
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.zip.ZipFile
 
 val mod_version: String by project
 val mod_group_id: String by project
@@ -230,6 +233,69 @@ tasks.register<JavaExec>("fmodSmoke") {
 // ==========================================
 tasks.named<Jar>("jar") {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// Verify the release JAR itself. Regular builds use the checked-in libraries and never fetch a native toolchain.
+val checkBulletNatives = tasks.register("checkBulletNatives") {
+    group = "verification"
+    description = "核对 JAR 中的八份双精度 Bullet 库及其 SHA-256"
+    val archive = tasks.named<Jar>("jar").flatMap { it.archiveFile }
+    val hashes = layout.projectDirectory.file("tools/native/bullet-dp.sha256")
+    inputs.files(archive, hashes)
+    doLast {
+        val paths = setOf(
+            "windows/x86_64/bulletjme.dll",
+            "macos/x86_64/libbulletjme.dylib", "macos/arm64/libbulletjme.dylib",
+            "linux/x86_64/libbulletjme.so", "linux/arm64/libbulletjme.so",
+            "android/arm64-v8a/libbulletjme.so", "android/armeabi-v7a/libbulletjme.so",
+            "android/x86_64/libbulletjme.so"
+        ).map { "natives/bullet_dp/$it" }.toSet()
+        val expected = hashes.asFile.readLines().associate { it.substringAfter("  ") to it.substringBefore("  ") }
+        check(expected.keys == paths) { "Unexpected platform list in $hashes" }
+        ZipFile(archive.get().asFile).use { jar ->
+            val binaries = jar.entries().asSequence().filter { !it.isDirectory && it.name.startsWith("natives/bullet") }.toList()
+            check(binaries.size == paths.size && binaries.map { it.name }.toSet() == paths) {
+                "Unexpected Bullet resources: ${binaries.map { it.name }}"
+            }
+            for (entry in binaries) {
+                val data = jar.getInputStream(entry).use { it.readBytes() }
+                val actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data))
+                check(actual == expected[entry.name]) { "Unexpected Bullet binary ${entry.name}: $actual" }
+            }
+        }
+    }
+}
+
+// Source-file mode uses its own class loader. Compile the probe separately so System.load and
+// NativeLibrary share one application class loader, keeping the probe out of the mod JAR.
+val compileBulletContact = tasks.register<JavaCompile>("compileBulletContact") {
+    source(file("tools/native/NearContactRepro.java"))
+    classpath = files(tasks.named<Jar>("jar").flatMap { it.archiveFile })
+    destinationDirectory.set(layout.buildDirectory.dir("bullet-contact/classes"))
+    javaCompiler.set(javaToolchains.compilerFor(java.toolchain))
+}
+
+val checkBulletContact = tasks.register<JavaExec>("checkBulletContact") {
+    group = "verification"
+    description = "在独立 JVM 验证当前平台的 Bullet 双精度、版本和 compound 近接触"
+    val os = System.getProperty("os.name").lowercase()
+    val arch = System.getProperty("os.arch").lowercase()
+    val relative = when {
+        os.startsWith("windows") && arch in listOf("amd64", "x86_64") -> "windows/x86_64/bulletjme.dll"
+        os == "linux" && arch in listOf("amd64", "x86_64") -> "linux/x86_64/libbulletjme.so"
+        os == "linux" && arch in listOf("aarch64", "arm64") -> "linux/arm64/libbulletjme.so"
+        else -> null
+    }
+    onlyIf { relative != null }
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    classpath = files(compileBulletContact.flatMap { it.destinationDirectory }, tasks.named<Jar>("jar").flatMap { it.archiveFile })
+    mainClass.set("NearContactRepro")
+    systemProperty("mm.native", file("src/main/resources/natives/bullet_dp/$relative").absolutePath)
+    args("--verify")
+}
+
+tasks.named("check") {
+    dependsOn(checkBulletNatives, checkBulletContact)
 }
 
 val fmodBindingVersion = "3.3.5"

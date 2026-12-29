@@ -1,20 +1,47 @@
-# Libbulletjme compound 接触容差补丁
+# Libbulletjme 双精度构建与 compound 接触容差补丁
 
-`src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll` 由本目录的补丁与
-脚本从 Libbulletjme `23.2.0` 源码重建；`natives/` 下其余 7 个 Bullet 二进制均来自
-Maven Central 官方 `23.2.0` 发布包（Linux / macOS `DpRelease`，Android `SpRelease`）。
-`natives/bullet_dpmt/` 因上游 OpenMP JNI 竞态已从投放目录移除。
+Spark-Core 随包提供 8 份单线程 Dp 库。版本统一为 Libbulletjme 23.2.0，固定提交
+`f06cb29c87745558de04482e716a4aff7238807d`。发布资源只从
+`src/main/resources/natives/bullet_dp/` 加载。缺少架构或 JNI 实测为单精度会中止加载。
+Android 与 Pojav 先按 Android 宿主识别，再选 NDK ABI，避免把自报 Linux 的 OpenJDK 引向 glibc 库。
 
-| 项 | 值 |
-| --- | --- |
-| 上游 | `https://github.com/stephengold/Libbulletjme` |
-| 提交 | `f06cb29c`（版本 23.2.0） |
-| flavor | Dp（`BT_USE_DOUBLE_PRECISION`，单线程，不启用 `BT_THREADSAFE` / OpenMP） |
-| 配置 | Release，静态 CRT（`/MT`） |
-| 目标 | Windows x86_64 |
-| 产物 | `src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll` |
-| 字节数 | 2,403,328 |
-| SHA256 | `F0707A0147BF3C5AA9C667CEF3DDCD3C823FA77A4CC60B23086D2ABA7D5A6CA1` |
+| 平台 | 架构 | 来源 | 验证 |
+| --- | --- | --- | --- |
+| Windows | x86_64 | MSVC，含接触补丁 | JDK 21 台架 |
+| Linux | x86_64 | Clang 18，含接触补丁 | glibc 2.28 加载和 Ubuntu 24.04 JDK 21 台架 |
+| Linux | arm64 | 同一工具链交叉编译，含接触补丁 | QEMU 用户态加载，尚未真机运行 |
+| Android | arm64-v8a、armeabi-v7a、x86_64 | NDK r30，含接触补丁 | JNI 导出和精度函数静态检查，尚未真机运行 |
+| macOS | arm64、x86_64 | 上游 DpRelease，未打接触补丁 | 随包哈希检查 |
+
+[清单](bullet-dp.sha256)以资源目录为基准，记录全部 8 个文件的 SHA-256。正式构建只应用
+[接触补丁](libbulletjme-compound-contact-tolerance.patch)，不包含动力台架或 Quickprof 的 JNI 扩展。
+普通 Gradle 构建复用仓库中的库，无需下载或编译 native。
+
+## 在 WSL2 或 Linux 重建
+
+编译宿主为 x86-64 Linux。本机用 Ubuntu 24.04 和同级的
+[Libbulletjme](https://github.com/stephengold/Libbulletjme) 仓库，其他路径设置 `LBJ_ROOT`。
+脚本用 git archive 提取固定提交，在临时目录中应用补丁，退出时清理。上游工作树不受影响。
+从 Spark-Core 根目录打开 PowerShell，按需要选一条。直接在 Linux 运行时去掉 `wsl.exe -d Ubuntu --`。
+
+~~~powershell
+wsl.exe -d Ubuntu -- bash tools/native/build-bullet-dp.sh linux
+wsl.exe -d Ubuntu -- bash tools/native/build-bullet-dp.sh android
+wsl.exe -d Ubuntu -- bash tools/native/build-bullet-dp.sh all --install
+.\gradlew.bat --offline check
+~~~
+
+- `linux` 构建两个服务器架构。可只选 `linux-x86_64` 或 `linux-arm64`。`all` 构建 Linux 和 Android 共五份库。
+- 不带 `--install` 只写入 `build/bullet-dp/`，可用 `OUT_DIR` 指定其他暂存目录。带此参数会在本次所有目标通过检查后更新相应资源、许可文件和清单的对应行。不会发布 Maven 制品。提交前检查二进制与清单的差异。
+- 需 Bash、git、tar、curl、dpkg-deb、readelf 及 GNU 命令行工具。Ubuntu 24.04 缺少编译器、JDK 头文件、unzip 或 QEMU 时，脚本按本机 APT 索引下载缺少的包并核对哈希。其他发行版请先备好工具。默认并行度为 6，可设 `JOBS`。
+- [Linux 工具链](linux-sysroot.sh)将 [Debian 10.13 归档](https://www.debian.org/distrib/archive)的 7 个包按架构解到独立 sysroot。版本与 SHA-256 见[清单](linux-buster.sha256)。使用 Clang、LLD、glibc 2.28 和 GCC 8 的 C++ 头文件及运行库。旧版库只在构建和加载验证中使用，服务器继续使用自己的系统库。
+- Linux 的[加载检查](check-linux.c)使用目标的 glibc 2.28 动态加载器，立即解析动态符号并检查双精度与单线程标志。ARM64 在 QEMU 下执行。当前 Linux 两份文件的最高依赖为 GLIBC_2.17、GLIBCXX_3.4.22 和 CXXABI_1.3.11。验收下限取实际加载过的 glibc 2.28。尚未验证 glibc 2.17 和 musl。
+- Android 固定 NDK 30.0.16248370、API 24、Release、静态 libc++。优先用 `ANDROID_NDK_ROOT` 或 `ANDROID_HOME/ndk/30.0.16248370`。未提供时下载并校验 Linux 版 NDK r30。默认 WSL 缓存在 `~/.cache/spark-core/`，含 Linux 工具和 NDK 压缩包约 859 MiB。无需 sudo。Android 的 64 位构件 LOAD 段对齐为 16 KiB。
+- 脚本检查五份 ELF 的 1064 个 Java 导出名称与原版一致。Android 还逐 ABI 检查精度查询的返回常量。静态检查不能代替真机测试。发布前应验证 Pojav 装载、双精度位置往返、接触回调和台阶场景。Clang 对上游 btCollisionWorld.cpp 第 1139 行的 m_callbacks 初始化发出警告，接触补丁未改该处。
+
+## 回归检查
+
+`checkBulletNatives` 校验成品 JAR 中的平台集合和逐文件哈希。`checkBulletContact` 在 Windows x86-64 和 Linux x86-64、ARM64 上运行单独的 JVM，验证版本、精度、求解线程模式、近接触支撑和分离阈值。两者均接入 `check`。macOS 随包库仍未打补丁，暂不运行该平台的接触回归。
 
 ## 问题
 
@@ -98,7 +125,7 @@ compound 时 wrapper 的 `getCollisionShape()` 可能是子 compound，补丁不
 `BT_CLOSEST_POINT_ALGORITHMS` 并在每步结束后销毁子算法与 manifold，缓存生命周期随之改变。
 补丁只加扩展量，不动这个开关。
 
-## 构建
+## Windows 构建
 
 ```bat
 tools\native\build-libbulletjme-dp.bat <Libbulletjme 源码根> <输出目录>
@@ -119,11 +146,10 @@ bulletjmeWindows64ReleaseDpSharedLibrary` 与脚本等价。
 sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
 `windows/x86_64/bulletjme.dll`；也可以用 `-PphysicsMeasurementNative=<路径>` 指向 `build/`
 等其他位置。**不要**用它覆盖下文安装章节里的发布 DLL。发布 DLL 的版本、字节数与 SHA256
-以文首表格为准。
+以[随包清单](bullet-dp.sha256)为准。
 
-`Libbulletjme` 工作树本身保持干净：构建前用
-`git apply <本目录>/libbulletjme-compound-contact-tolerance.patch` 打上补丁，构建完
-`git checkout -- <两个 .cpp>` 还原。
+请在临时目录解包上述固定提交的完整源码，在该目录应用接触补丁，再把该目录传给批处理。
+Windows 正式 DLL 的哈希与其他平台一起记录在 [bullet-dp.sha256](bullet-dp.sha256)。
 
 | 参数 | 值 | 理由 |
 | --- | --- | --- |
@@ -132,33 +158,11 @@ sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
 | `/D BT_USE_DOUBLE_PRECISION` | 双精度 | Dp flavor（不传 `/openmp`、`/D BT_THREADSAFE`、`/D BT_USE_OPENMP`） |
 | `javac -h` | 生成 JNI 头 | `src/main/native/glue` 依赖 `com_jme3_bullet_*.h` |
 
-## 安装
+## 更新与退场
 
-覆盖 `src/main/resources/natives/bullet_dp/windows/x86_64/bulletjme.dll`（SHA256 与字节数
-见文首表格），然后重建 jar：
-
-```bash
-./gradlew --offline jar
-```
-
-**不要从上游发布包整包替换 `natives/`。** 其余 7 个 Bullet 二进制是上游 `23.2.0` 出厂件，
-而 Windows x86_64 这个是 `23.2.0` 加补丁的自编译构建；整包覆盖会把补丁悄悄抹掉，
-而构建与测试都不会报错。替换前比对文首表格的 SHA256。
-
-覆盖前把出厂件另存一份（不要留在 `natives/` 里）；需要时从 Libbulletjme 的 `23.2.0` 发布包取回。
-
-运行中的 JVM 会打印 `Dp_Libbulletjme version 23.2.0 initializing`，与内嵌 Java 层
-`NativeLibrary.expectedVersion = "23.2.0"` 一致。
-
-## 退场条件
-
-补丁是上游修正到位之前的临时构件。上游发布了包含同等修正的构件之后：
-
-1. 用该构件替换 `natives/bullet_dp/windows/x86_64/bulletjme.dll`，其余 flavor 一并升到同一版本；
-2. 删除本目录的补丁、脚本与本文；
-3. 更新文首 SHA256 到新构件。
-
-在此之前不要只删补丁：没有补丁的构建在这个引擎问题上与上游出厂件等价。
+Windows 验证后只更新对应的 DLL 和清单行。Linux 与 Android 使用上方安装命令。
+不要直接拿上游整包覆盖已打补丁的构件。上游合入等价修正后，先用独立探针复验所有平台，
+确认阈值、支撑和跨步接触均符合预期，再去掉本地补丁。保留成品清单和回归测试。
 
 ## 消费方必须配合的部分
 
@@ -235,9 +239,11 @@ sourceSet 或打包资源内，`physicsMeasurementTest` 默认从这里加载
 | +35 mm | 0 点 | 0 点 | 0 点 |
 | +40 mm | 0 点 | 0 点 | 0 点 |
 
-四种 compound/裸形状组合（轮子侧、地形侧、两侧）在整段区间内逐点一致，边界也一致。
+表中的单点读数对应整块盒形地面。验证轮子是否受包装影响时，必须在同一种地面上比较。
+当前台架的球心正对 4 个小盒的接缝。Linux x86-64 实测，1 µm 时整块地面有 1 点、129.90 N·s，
+拼块地面有 4 点、121.53 N·s。两种地面各自的裸轮和复合轮读数一致。25 mm 时拼块仍可有接触点而支撑为零。
 
-[NearContactRepro.java](NearContactRepro.java) 是产生上表的独立程序，只依赖 Libbulletjme，
+[NearContactRepro.java](NearContactRepro.java) 是独立探针，只依赖 Libbulletjme，
 不依赖模组、Gradle 或测试框架（需要 JDK 17+，代码用了 record）。它把「裸球 / compound 球」与
 「单盒地面 / 256 个小盒拼成的地面」两两组合各扫一遍，`-Dmm.native=<path>` 指定要测的构件：
 

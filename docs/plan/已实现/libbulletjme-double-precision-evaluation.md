@@ -1,5 +1,8 @@
 # Libbulletjme 双精度（Dp）构建切换评估
 
+> 本文保留初次迁移时的评估和数据。后续已撤下 DpMt 和 Android Sp，四个平台均只加载单线程 Dp。
+> 当前平台矩阵、接触补丁和复验命令见[原生库说明](../../../tools/native/README.md)。
+
 > 评估日期：2026-10-04
 > 评估对象：`Spark-Core` 物理层（`src/main/java/com/jme3/bullet` + `src/main/kotlin/cn/solarmoon/spark_core/physics`）
 > 结论：**可行，且实施方式已定**（决策清单见 §6）。Maven Central 有现成的 Dp / DpMt 构件，内嵌 Java 层的 `native` 方法名集合与上游完全一致，Java 层零改动；对外物理 API 采取**只加不改**。

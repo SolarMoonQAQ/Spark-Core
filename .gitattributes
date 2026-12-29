@@ -1,0 +1,4 @@
+tools/native/*.sh text eol=lf
+tools/native/*.sha256 text eol=lf
+tools/native/*.patch text eol=lf
+src/main/resources/natives/bullet_dp/** binary

@@ -96,113 +96,39 @@ object NativeLoader {
         }
     }
 
-    /**
-     * 解析本平台的 native 候选档，**按偏好从强到弱**排列。
-     *
-     * 候选名同时是资源目录名（`natives/<候选>/<平台>/<架构>/<库文件名>`）与提取缓存的桶名，
-     * 因此同名模块换二进制不会命中旧缓存。
-     *
-     * | 平台 | 候选顺序 | 原因 |
-     * |---|---|---|
-     * | Windows / Linux | `bullet_dp` | 规避上游 Libbulletjme `DpMt`（OpenMP）在 `jmeFilterCallback::needBroadphaseCollision` 中无锁读写共享 `m_pAttachEnv` 导致的 JNI 竞态崩溃；`bullet_dpmt` 已从投放目录移除，待上游修复后再评估恢复 |
-     * | macOS | `bullet_dp` | 上游 Mt 的可构建条件含 `(os != 'osx')`，不存在 `MacOSX*-DpMt*.jar` |
-     * | Android | `bullet_dp` → `bullet_sp` | 上游未发布 Android 的 Dp 构件；`bullet_dp` 目录留空即可，将来放入 `.so` 自动生效 |
-     */
-    private fun candidatesFor(platform: com.jme3.system.Platform.Os): List<String> = when (platform) {
-        Windows, Linux -> listOf("bullet_dp")
-        MacOS -> listOf("bullet_dp")
-        Android -> listOf("bullet_dp", "bullet_sp")
-        else -> throw ModLoadingException(ModLoadingIssue.error("Bullet 物理库不支持该系统平台: $platform"))
-    }
+    // All platforms ship the single-threaded Dp build. Mt still has a JNI callback race.
+    private const val BULLET_MODULE = "bullet_dp"
 
-    /**
-     * 加载本地物理库。
-     *
-     * 按平台的候选表逐个尝试（见 [candidatesFor]）：
-     *
-     * 1. **资源不存在** → 记一条 info 后跳到下一个候选（为将来预留的空目录属于这种常态，
-     *    不再是「加载失败」）；
-     * 2. **资源存在但 `System.load` 失败**（`UnsatisfiedLinkError`）→ 先跑依赖诊断
-     *    （[buildLoadErrorReport]），记 error 后继续下一个候选；
-     * 3. **加载成功** → 立刻用 JNI **实测**档位并打一行汇总。以实测为准，不以模块名推断；
-     * 4. 落点弱于「本平台实际投放的最强候选」→ 只警告不阻断启动（决策 D8）；
-     *    平台首选档本身就是实际落点时只记 info；
-     * 5. 全部候选失败 → 抛 `ModLoadingException`，消息里带上每个候选各自的失败原因。
-     *
-     * @param modId 模组ID，native 资源与提取缓存都挂在这个模组下
-     */
+    /** Android 启动器内嵌的 OpenJDK 可能自报 Linux。必须先为 Bionic 选择对应的 ABI。 */
     @JvmStatic
     fun load(modId: String) {
-        val platform = JmeSystem.getPlatform().os
+        val platform = if (isAndroidRuntime()) Android else JmeSystem.getPlatform().os
         val libFileName = getLibFileName(platform)
         val platformPath = getPlatformPath(platform)
         val archPath = resolveArchPath(platform, System.getProperty("os.arch").lowercase())
-        val candidates = candidatesFor(platform)
-
-        // 本平台**实际投放**的最强候选下标；-1 表示一个候选都没投放
-        var strongestShipped = -1
-        val failures = mutableListOf<String>()
-        val attemptedPaths = mutableListOf<String>()
-
-        candidates.forEachIndexed { index, moduleName ->
-            val relativePath = "natives/$moduleName/$platformPath/$archPath/$libFileName"
-            attemptedPaths += relativePath
-
-            val sourceFile = findResourceOrNull(modId, relativePath)
-            if (sourceFile == null) {
-                if (strongestShipped < 0) {
-                    LOGGER.info("本平台未投放候选档 {}（{}），跳过", moduleName, relativePath)
-                }
-                return@forEachIndexed
-            }
-            if (strongestShipped < 0) strongestShipped = index
-
-            val result = tryLoadModule(modId, moduleName, sourceFile, platformPath, archPath, libFileName)
-            val error = result.exceptionOrNull()
-            if (error == null) {
-                reportLoaded(moduleName, index, strongestShipped, candidates, result.getOrThrow())
-                return
-            }
-
-            val reason = if (error is NativeLoadFailedException) {
-                error.cause?.message ?: error.message ?: "unknown error"
-            } else {
-                error.message ?: error.toString()
-            }
-            LOGGER.error("====== 物理库候选 ($moduleName) 加载失败 ======")
-            LOGGER.error("原因: {}", reason)
-            if (error is NativeLoadFailedException) {
-                buildLoadErrorReport(error.soPath, libFileName, error.cause as UnsatisfiedLinkError)
-            }
-            LOGGER.error("==============================================")
-            failures += "$moduleName: $reason"
+        val relativePath = "natives/$BULLET_MODULE/$platformPath/$archPath/$libFileName"
+        val source = findModResource(modId, relativePath)?.takeIf { Files.isRegularFile(it) }
+            ?: throw ModLoadingException(ModLoadingIssue.error("缺少双精度 Bullet 物理库 $relativePath"))
+        val soPath = extractAndPrepareLibrary(modId, BULLET_MODULE, source, platformPath, archPath, libFileName)
+        try {
+            System.load(soPath)
+        } catch (error: UnsatisfiedLinkError) {
+            val report = buildLoadErrorReport(soPath, libFileName, error)
+            throw ModLoadingException(ModLoadingIssue.error("${report.shortMessage} ($relativePath)"))
         }
-
-        if (failures.isEmpty()) {
-            throw ModLoadingException(ModLoadingIssue.error(
-                "物理库加载失败：本平台（$platform/$archPath）没有任何已投放的候选档。已尝试的路径：" +
-                        attemptedPaths.joinToString("、")
-            ))
-        }
-        throw ModLoadingException(ModLoadingIssue.error(
-            "物理库加载失败：本平台的全部候选档（${candidates.joinToString(" → ")}）均无法加载。\n" +
-                    failures.joinToString("\n") { "  - $it" }
-        ))
+        // A successful System.load cannot safely be undone. Check the actual JNI flavor before creating a world.
+        requireDoublePrecision(NativeLibrary.isDoublePrecision(), soPath)
+        LOGGER.info(
+            "物理 native: {}（Dp + {}，{} 求解线程，Debug:{}）← {}",
+            BULLET_MODULE, if (NativeLibrary.isThreadSafe()) "Mt" else "非Mt",
+            NativeLibrary.countThreads(), NativeLibrary.isDebug(), soPath
+        )
     }
 
-    /**
-     * 查询模组内的 native 资源，不存在时返回 null。
-     *
-     * 模组本身不存在属于致命错误（直接抛）。
-     *
-     * 注意：`IModFile#findResource` 对**目录形态**的模组（开发环境 `build/resources/main`、测试环境）
-     * 只做路径拼接、**不校验存在性**，缺失时会返回一个指向不存在文件的 [Path]。因此这里必须自己确认
-     * 它真的是一个普通文件，否则「本平台没有投放这个候选档」会被误报成「候选档加载失败」，
-     * 并连带打出一条假的降级警告。
-     */
-    private fun findResourceOrNull(modId: String, relativePath: String): Path? {
-        val path = findModResource(modId, relativePath) ?: return null
-        return if (Files.isRegularFile(path)) path else null
+    internal fun requireDoublePrecision(doublePrecision: Boolean, soPath: String) {
+        if (!doublePrecision) {
+            throw ModLoadingException(ModLoadingIssue.error("物理引擎要求双精度，实际加载了单精度 Bullet ($soPath)"))
+        }
     }
 
     /**
@@ -325,106 +251,15 @@ object NativeLoader {
         return modFileInfo.file.findResource(relativePath)
     }
 
-    /**
-     * 加载成功后的汇总日志与降级警告。
-     *
-     * 档位一律以 [NativeLibrary] 的 JNI 实测为准：投放目录名与真实 flavor 不一致的情况是
-     * 真实发生过的（见文档 §2.2），按目录名推断会把问题藏起来。
-     */
-    private fun reportLoaded(
-        moduleName: String,
-        index: Int,
-        strongestShipped: Int,
-        candidates: List<String>,
-        soPath: String
-    ) {
-        val doublePrecision = NativeLibrary.isDoublePrecision()
-        LOGGER.info(
-            "物理 native: {}（{} + {}，{} 求解线程，Debug:{}）← {}",
-            moduleName,
-            if (doublePrecision) "Dp" else "Sp",
-            if (NativeLibrary.isThreadSafe()) "Mt" else "非Mt",
-            NativeLibrary.countThreads(),
-            NativeLibrary.isDebug(),
-            soPath
-        )
-
-        if (index <= strongestShipped) return
-        val preferred = candidates[strongestShipped]
-        LOGGER.warn(
-            "物理 native 降级：本平台最强投放档 {}（{}）未生效，实际加载 {}（{}）。本次不阻断启动。{}",
-            preferred, describeTier(preferred),
-            moduleName, describeTier(moduleName),
-            degradationHint(preferred, moduleName)
-        )
-    }
-
-    /** 从投放模块名描述预期档位；仅用于日志文案，实际档位以 JNI 实测为准 */
-    private fun describeTier(moduleName: String): String = when {
-        moduleName.endsWith("_dpmt") -> "双精度 + 多线程求解"
-        moduleName.endsWith("_dp") -> "双精度、单求解线程"
-        moduleName.endsWith("_sp") -> "单精度"
-        else -> moduleName
-    }
-
-    /** 描述从 [preferred] 落到 [loaded] 会失去什么能力 */
-    private fun degradationHint(preferred: String, loaded: String): String {
-        val lost = mutableListOf<String>()
-        if (preferred.contains("dp") && !loaded.contains("dp"))
-            lost += "绝对坐标退化为单精度（≳5e5 格处碰撞与地形对齐开始失真）"
-        if (preferred.endsWith("mt") && !loaded.endsWith("mt"))
-            lost += "求解线程数下降（高负载时物理可能降频）"
-        return if (lost.isEmpty()) "" else "影响：" + lost.joinToString("；")
-    }
-
-    /**
-     * 解析规范化后的架构路径
-     */
-    private fun resolveArchPath(platform: com.jme3.system.Platform.Os, rawArch: String): String {
-        return when (platform) {
-            Android -> {
-                when {
-                    rawArch.contains("aarch64") || rawArch.contains("arm64") -> "arm64-v8a"
-                    rawArch.contains("arm") && rawArch.contains("v7") -> "armeabi-v7a"
-                    rawArch.contains("x86_64") -> "x86_64"
-                    else -> rawArch
-                }
-            }
-            else -> {
-                when {
-                    rawArch.contains("aarch64") || rawArch.contains("arm64") -> "arm64"
-                    rawArch.contains("amd64") || rawArch.contains("x86_64") -> "x86_64"
-                    else -> rawArch
-                }
-            }
+    /** Android 使用 NDK 的 ABI 名称，Linux 和 macOS 沿用架构名。 */
+    internal fun resolveArchPath(platform: com.jme3.system.Platform.Os, rawArch: String): String =
+        when (rawArch) {
+            "aarch64", "arm64", "arm64-v8a" -> if (platform == Android) "arm64-v8a" else "arm64"
+            "arm", "aarch32", "armv7", "armv7l", "armv8l", "armeabi-v7a" ->
+                if (platform == Android) "armeabi-v7a" else rawArch
+            "amd64", "x86_64" -> "x86_64"
+            else -> rawArch
         }
-    }
-
-    /**
-     * 尝试加载指定候选档的本地库，返回 Result 避免崩溃
-     *
-     * @return Result<String>，成功时包含库文件绝对路径，失败时包含异常
-     */
-    private fun tryLoadModule(
-        modId: String,
-        moduleName: String,
-        sourceFile: Path,
-        platformPath: String,
-        archPath: String,
-        libFileName: String
-    ): Result<String> {
-        return try {
-            val soPath = extractAndPrepareLibrary(modId, moduleName, sourceFile, platformPath, archPath, libFileName)
-            try {
-                System.load(soPath)
-            } catch (e: UnsatisfiedLinkError) {
-                return Result.failure(NativeLoadFailedException(soPath, libFileName, e))
-            }
-            Result.success(soPath)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
 
     /**
      * 从模组资源中提取本地库文件到临时目录
@@ -450,7 +285,7 @@ object NativeLoader {
         )
         val targetFile = targetDir.resolve(libFileName)
         try {
-            extractNativeFile(sourceFile, targetFile)
+            extractNativeFile(sourceFile, targetFile, verifyContent = true)
         } catch (e: Exception) {
             throw ModLoadingException(ModLoadingIssue.error(
                 "无法解压Native库文件到临时目录: $targetFile（源: $sourceFile，原因: ${e.message}）"
@@ -463,15 +298,17 @@ object NativeLoader {
     /**
      * 将原生库复制到可供系统加载的磁盘路径。
      *
-     * 缓存的大小和修改时间满足复用条件时直接返回。需要更新时先复制到同目录的临时文件，
+     * Bullet 即使大小和时间戳未变也要核对内容，避免同版本补丁命中旧缓存。
+     * 需要更新时先复制到同目录的临时文件，
      * 再提交完整文件，避免并行启动时读到只复制了一部分的库。
      *
      * @param source 开发目录或模组 JAR 内的库文件
      * @param target 磁盘缓存中的目标文件
      */
-    private fun extractNativeFile(source: Path, target: Path) {
+    private fun extractNativeFile(source: Path, target: Path, verifyContent: Boolean = false) {
         if (Files.isRegularFile(target) && Files.size(source) == Files.size(target) &&
-            Files.getLastModifiedTime(source) <= Files.getLastModifiedTime(target)
+            (if (verifyContent) Files.mismatch(source, target) == -1L
+             else Files.getLastModifiedTime(source) <= Files.getLastModifiedTime(target))
         ) return
 
         val directory = Files.createDirectories(target.parent)
@@ -479,7 +316,7 @@ object NativeLoader {
         try {
             Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING)
             // Windows 上已加载的 DLL 不能被覆盖；若源仅时间戳更新但字节完全一致，直接复用缓存，
-            // 避免无谓的替换失败拖累到弱一档的 native（或令 FMOD 提取失败）。
+            // 避免无谓的替换失败。
             if (Files.isRegularFile(target) && Files.size(target) == Files.size(temp) &&
                 Files.mismatch(temp, target) == -1L
             ) return
@@ -651,15 +488,6 @@ object NativeLoader {
         return LoadErrorReport(shortMsg)
     }
 }
-
-/**
- * 本地库加载失败的内部异常，携带解压后的库文件路径用于后续诊断
- */
-private class NativeLoadFailedException(
-    val soPath: String,
-    val libFileName: String,
-    cause: UnsatisfiedLinkError
-) : Exception(cause)
 
 /**
  * 发行版软件包名称
