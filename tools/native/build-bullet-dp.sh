@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the pinned Spark fork, including contact tolerance and rotary ABI 1.
+# Build the pinned Spark fork, including contact tolerance and rotary ABI 2.
 set -euo pipefail
 export LC_ALL=C
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ artifacts=()
 
 stage_library() {
     local platform="$1" arch="$2" so="$3" digest dir
-    # The 1064 stock JNI symbols plus the 4 RotaryGraph ABI 1 functions.
+    # The 1064 stock JNI symbols plus the 4 RotaryGraph ABI 2 functions.
     digest=$(readelf -W --dyn-syms "$so" | awk '$7!="UND" && $8~/^Java_/{print $8}' | sort -u | sha256sum)
     [[ "${digest%% *}" == 861519e5a6772323ba2cad533364c21bf2395f3f77f143c4e1cd98effbcc741a ]] ||
         { echo "Unexpected JNI exports in $platform/$arch" >&2; exit 1; }

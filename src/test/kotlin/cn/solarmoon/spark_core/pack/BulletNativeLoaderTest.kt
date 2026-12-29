@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -43,6 +45,24 @@ class BulletNativeLoaderTest {
             assertEquals("x86_64", NativeLoader.resolveArchPath(Os.Android, arch))
         assertEquals("arm64", NativeLoader.resolveArchPath(Os.Linux, "aarch64"))
         assertEquals("x86_64", NativeLoader.resolveArchPath(Os.Linux, "amd64"))
+    }
+
+    @Test
+    fun `macOS 的 JVM 架构别名选择匹配的 Mach-O 动态库`() {
+        fun checkLibrary(alias: String, expected: String, cpu: Int) {
+            val arch = NativeLoader.resolveArchPath(Os.MacOS, alias)
+            assertEquals(expected, arch)
+            val path = "/natives/bullet_dp/macos/$arch/libbulletjme.dylib"
+            val bytes = requireNotNull(javaClass.getResourceAsStream(path)) { path }.use { it.readNBytes(16) }
+            val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(0xfeedfacf.toInt(), header.getInt(0), path)
+            assertEquals(cpu, header.getInt(4), path)
+            assertEquals(6, header.getInt(12), path) // MH_DYLIB
+        }
+        for (alias in listOf("aarch64", "arm64"))
+            checkLibrary(alias, "arm64", 0x0100000c)
+        for (alias in listOf("amd64", "x86_64"))
+            checkLibrary(alias, "x86_64", 0x01000007)
     }
 
     @Test

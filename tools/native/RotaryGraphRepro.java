@@ -70,6 +70,59 @@ public final class RotaryGraphRepro {
         public void close() { space.destroy(); }
     }
 
+    static void absoluteSpeed() {
+        for (double rpm : new double[]{0, 50, 3000, -3000}) {
+            try (var r = new Rig()) {
+                double w = rpm * Math.PI / 30;
+                r.housing.setAngularVelocity(new Vector3f(1,0,0));
+                var b = new Builder();
+                var rotor = new Rotor(.3,w);
+                var p = b.absoluteRotor(rotor, r.housing);
+                var q = b.rotor(new Rotor(.2,w), r.housing, 1,0,0);
+                var g = b.attach(r.space);
+                r.step();
+                state(g,Status.SOLVED);
+                near(g.omega(p),w);
+                near(g.omega(q),w-1);
+                near(rotor.absoluteOmega(),w);
+                near(rotor.momentum(),.3*w);
+                near(rotor.kineticEnergy(),.15*w*w);
+                System.out.printf("housing=1 rad/s, absolute=%.5f rpm, mounted=%.5f rpm%n",
+                        g.omega(p)*30/Math.PI,g.omega(q)*30/Math.PI);
+                g.torque(p,-60);
+                r.step();
+                near(g.omega(p),w-60*H/.3);
+                near(r.housing.getAngularVelocityDp(null).x,1);
+                g.close();
+            }
+        }
+    }
+
+    static void absoluteBackdrive() {
+        try (var r = new Rig()) {
+            var j = r.wheel(1);
+            var b = new Builder();
+            var rotor = new Rotor(.3,0);
+            var p = b.absoluteRotor(rotor,r.housing);
+            var wheel = b.axle(j,0,1);
+            var row = b.clutch(p.times(1),wheel.times(-1));
+            var g = b.attach(r.space);
+            j.getBodyB().applyTorqueImpulse(new Vector3f(-2,0,0));
+            g.capacity(row,380);
+            r.step();
+            state(g,Status.SOLVED);
+            // Unit wheel inertia, 100 kg m^2 hub. Only the axle reacts on the hub.
+            double impulse = -2/(1/.3 + 1 + 1./100);
+            near(g.impulse(p),impulse);
+            near(rotor.momentum(),impulse);
+            near(g.omega(p),rotor.absoluteOmega());
+            near(g.omega(wheel),g.omega(p));
+            near(r.housing.getAngularVelocityDp(null).x,impulse/100);
+            near(g.slip(row),0);
+            g.close();
+        }
+    }
+
     static void rebind() {
         try (var r = new Rig()) {
             var rotor = new Rotor(.3, 0);
@@ -394,7 +447,7 @@ public final class RotaryGraphRepro {
     static void brake() {
         try (var r = new Rig()) {
             var b = new Builder();
-            var rotor = new Rotor(.25,.5);
+            var rotor = new Rotor(.25,2);
             var p = b.rotor(rotor,r.housing,1,0,0);
             var brake = b.clutch(p.times(1));
             var g = b.attach(r.space);
@@ -447,6 +500,8 @@ public final class RotaryGraphRepro {
         java.util.logging.Logger.getLogger("").setLevel(java.util.logging.Level.WARNING);
         System.load(Path.of(System.getProperty("mm.native")).toAbsolutePath().toString());
         check(NativeLibrary.isDoublePrecision() && !NativeLibrary.isThreadSafe());
+        absoluteSpeed();
+        absoluteBackdrive();
         rebind();
         listenerSnapshots();
         differential(false,50);
@@ -459,6 +514,6 @@ public final class RotaryGraphRepro {
         dualFlow();
         reference();
         brake();
-        System.out.println("Rotary graph ABI 1: PASS");
+        System.out.println("Rotary graph ABI 2: PASS");
     }
 }

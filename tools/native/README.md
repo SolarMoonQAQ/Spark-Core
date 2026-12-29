@@ -1,8 +1,8 @@
 # Libbulletjme 双精度构建、旋转约束与 compound 接触容差
 
 Spark-Core 随包提供 8 份单线程 Dp 库。基础版本为 Libbulletjme 23.2.0
-（`f06cb29c87745558de04482e716a4aff7238807d`）。Windows、Linux 和 Android 使用
-[Spark 分支](https://github.com/Sweetzonzi/Libbulletjme) 的 `spark/23.2.0`，
+（`f06cb29c87745558de04482e716a4aff7238807d`）。Windows、Linux、Android 和 macOS 使用
+[Spark 分支 spark/23.2.0](https://github.com/Sweetzonzi/Libbulletjme/tree/spark/23.2.0)，
 构建输入锁定在 [libbulletjme.commit](libbulletjme.commit)。发布资源只从
 `src/main/resources/natives/bullet_dp/` 加载。缺少架构或 JNI 实测为单精度会中止加载。
 Android 与 Pojav 先按 Android 宿主识别，再选 NDK ABI，避免把自报 Linux 的 OpenJDK 引向 glibc 库。
@@ -10,17 +10,17 @@ Android 与 Pojav 先按 Android 宿主识别，再选 NDK ABI，避免把自报
 
 | 平台 | 架构 | 来源 | 验证 |
 | --- | --- | --- | --- |
-| Windows | x86_64 | MSVC，接触补丁和旋转 ABI 1 | JDK 21 两项物理回归 |
-| Linux | x86_64 | Clang 18，接触补丁和旋转 ABI 1 | glibc 2.28 加载和 Ubuntu 24.04 JDK 21 两项物理回归 |
-| Linux | arm64 | 同一工具链交叉编译，接触补丁和旋转 ABI 1 | QEMU 用户态加载，尚未真机运行 |
-| Android | arm64-v8a、armeabi-v7a、x86_64 | NDK r30，接触补丁和旋转 ABI 1 | JNI 导出和精度函数静态检查，尚未真机运行 |
-| macOS | arm64、x86_64 | 上游 DpRelease，无接触补丁和旋转扩展 | 随包哈希检查 |
+| Windows | x86_64 | MSVC，接触补丁和旋转 ABI 2 | JDK 21 两项物理回归 |
+| Linux | x86_64 | Clang 18，接触补丁和旋转 ABI 2 | glibc 2.28 加载和 Ubuntu 24.04 JDK 21 两项物理回归 |
+| Linux | arm64 | 同一工具链交叉编译，接触补丁和旋转 ABI 2 | QEMU 用户态加载，尚未真机运行 |
+| Android | arm64-v8a、armeabi-v7a、x86_64 | NDK r30，接触补丁和旋转 ABI 2 | JNI 导出和精度函数静态检查，尚未真机运行 |
+| macOS | x86_64、arm64 | Intel 用 Apple Clang，ARM64 用 Zig 交叉编译。均含接触补丁和旋转 ABI 2 | Intel 在原生 JVM 通过两项物理回归。ARM64 通过 Mach-O、签名页及 QEMU 指令检查，待 Apple Silicon 实测 |
 
 [清单](bullet-dp.sha256)以资源目录为基准，记录全部 8 个文件的 SHA-256。普通 Gradle 构建复用随包库。
-重建时用同级的 Libbulletjme 仓库或设置 `LBJ_ROOT`。两个脚本都用 `git archive` 提取固定提交，
+本地重建时用同级的 Libbulletjme 仓库或设置 `LBJ_ROOT`。Windows 和 WSL 构建脚本用 `git archive` 提取固定提交，
 该提交已包含[接触补丁](libbulletjme-compound-contact-tolerance.patch)，无需再应用。
-分支尚未推送时，在有基础提交的仓库中可用 `git fetch <bundle文件路径> refs/heads/spark/23.2.0`
-导入三个提交。先用 `git cat-file -e <锁定的提交>` 确认对象存在。无需切换分支。
+在 Libbulletjme 仓库用 `git fetch https://github.com/Sweetzonzi/Libbulletjme.git refs/heads/spark/23.2.0`
+获取该分支，再用 `git cat-file -e <锁定的提交>` 确认对象存在。本地重建 Windows、Linux、Android 库时无需切换分支。
 
 ## 在 WSL2 或 Linux 重建
 
@@ -44,18 +44,18 @@ wsl.exe -d Ubuntu -- bash tools/native/build-bullet-dp.sh all --install
 
 ## 回归检查
 
-`checkBulletNatives` 校验成品 JAR 的平台集合和逐文件哈希。`checkBulletContact` 验证版本、精度、求解线程模式、近接触支撑和分离阈值。`checkBulletRotary` 验证拆装、跨岛故障隔离、单轮接触反拖、双流、多源汇合、独立制动和限矩。三项均接入 `check`。物理回归在 Windows x86-64 和 Linux x86-64、ARM64 宿主上用独立 JVM 执行。
+`checkBulletNatives` 校验成品 JAR 的平台集合和逐文件哈希。`checkBulletContact` 验证版本、精度、求解线程模式、近接触支撑和分离阈值。`checkBulletRotary` 验证拆装、跨岛故障隔离、单轮接触反拖、双流、多源汇合、独立制动和限矩。三项均接入 `check`。物理回归在 Windows x86-64、Linux x86-64 与 ARM64、macOS Intel 与 Apple Silicon 宿主上以独立 JVM 执行。
 
 ## 旋转约束的 Java 接口
 
 [RotaryGraph](../../src/main/java/com/jme3/bullet/RotaryGraph.java) 属于物理线程。先检查
-`RotaryGraph.isSupported(space)`。只有带扩展的单线程双精度顺序冲量求解器支持安装。macOS 的标准库可运行基础物理。
+`RotaryGraph.isSupported(space)`。只有带扩展的单线程双精度顺序冲量求解器支持安装。
 使用同一求解岛内的动态刚体，角系数均为 1。滚动轴必须自由，关闭该轴的电机、弹簧和限位。
 
 ```java
 var rotor = new RotaryGraph.Rotor(0.30, 0.0);
 var b = new RotaryGraph.Builder();
-var engine = b.rotor(rotor, chassis, 1, 0, 0);
+var engine = b.absoluteRotor(rotor, chassis);
 var l = b.axle(leftJoint, 0, 1);
 var r = b.axle(rightJoint, 0, 1);
 var clutch = b.clutch(engine.times(1), l.times(-0.5), r.times(-0.5));
@@ -68,12 +68,19 @@ graph.capacity(clutch, 380);
 if (graph.status() == RotaryGraph.Status.SOLVED) {
     double transmitted = graph.multiplier(clutch);
     double leftImpulse = graph.impulse(l);
-    double relativeSpeed = graph.omega(engine);
+    double angularVelocity = graph.omega(engine);
 }
 ```
 
 速比持续生效，源矩和容量每步默认零。给定速度行 C 和行冲量 p，图对端口交付 `−Cᵀp`。
-源转子绝对角动量的增量为 `torque × dt + graph.impulse(engine)`。源矩和端口冲量均给壳体反作用。
+`Rotor(inertia, angularVelocity)` 接收极转动惯量（kg·m²）和带符号绝对角速度（rad/s）。
+旋转 ABI 2 的输入和输出均传递角速度。`absoluteOmega()` 返回本体角速度，`momentum()` 和
+`kineticEnergy()` 按需计算。每步可用 `inertia × Δω = torque × dt + graph.impulse(engine)` 核算冲量。
+
+- `absoluteRotor(rotor, chassis)` 直接以绝对轴速参与约束。刚体用于选择求解岛和唤醒，源轴冲量只改变转子速度。
+- `rotor(rotor, housing, x, y, z)` 使用安装体局部单位轴。端速扣除安装体在该轴的角速度，源矩和端口冲量均给安装体等大反作用。
+- `axle(joint, axis, sign)` 取关节两端的相对角速度，向两侧刚体施加反向冲量。
+
 图在首轮接触前给出驱动冲量，每轮接触后更新累计解，按差值施加。迭代次数有限时需要同时观察地面滑移与行残差。
 每图最多 128 个端口、128 行。用 `RotaryGraph.replace` 批量拆分或合并，并把同一 `Rotor` 交给后继图。
 单图可用 `close()` 注销。读取非成功结果会抛异常。完整可执行示例见 [RotaryGraphRepro.java](RotaryGraphRepro.java)。
@@ -302,3 +309,49 @@ java -cp "Libbulletjme.jar:." -Dmm.native=/path/to/libbulletjme.so  NearContactR
 [upstream-issue.md](upstream-issue.md) 是给 Libbulletjme 的 issue 草稿，含最小复现与数值表；
 补丁正文以折叠块嵌在「建议修法」一节，整篇可以直接贴进 issue，不需要外链。
 草稿里的建议修法与本地补丁等价。
+
+## macOS 构建
+
+推送 `spark/23.2.0` 分支时，[专用工作流](https://github.com/Sweetzonzi/Libbulletjme/blob/403e4001f0debab1e2c3807c08cf52d28cffe026/.github/workflows/spark-macos.yml)
+分别在 Apple Silicon 和 Intel 宿主执行[构建脚本](https://github.com/Sweetzonzi/Libbulletjme/blob/403e4001f0debab1e2c3807c08cf52d28cffe026/spark/macos/build.sh)。
+每台主机用 Xcode、JDK 21 和本机架构编译单线程双精度动态库，部署目标为 macOS 11.0。
+脚本执行 ad hoc 签名并验证签名、架构和全部 1068 个 JNI 导出名，再运行近接触与旋转约束回归。
+每个通过测试的任务保存一份构件，内含动态库、提交号与 SHA-256，有效期 14 天。
+
+更新原生库时，先确认分支内 `spark/macos/` 的两份 Java 台架与本目录同名文件一致。
+将 [libbulletjme.commit](libbulletjme.commit) 锁定到已验证的提交。在 Spark-Core 根目录用已登录的
+GitHub CLI 和 PowerShell 运行[导入脚本](import-macos-dp.ps1)。下例使用[本次构建](https://github.com/Sweetzonzi/Libbulletjme/actions/runs/52511686507)。
+
+~~~powershell
+.\tools\native\import-macos-dp.ps1 -RunId 52511686507 -Architecture x86_64 -Install
+.\gradlew.bat --offline check
+~~~
+
+脚本核对仓库、分支、工作流、提交、任务结果、Mach-O 架构与校验和。默认校验两份构件，全部通过才写盘。
+可用 `-Architecture arm64` 或 `-Architecture x86_64` 单独导入已验证的架构。
+省略 `-Install` 时仅暂存到 `build/bullet-dp/`。导入时仅更新所选架构的 `macos/<arch>/libbulletjme.dylib` 和清单对应行。
+在 Mac 上复现构建时，检出锁定的 Libbulletjme 提交，执行 `bash spark/macos/build.sh`。
+产物在 `build/spark-macos/<arch>/`。Spark-Core 的 `./gradlew --offline check` 校验随包库。
+
+### Apple Silicon 的交叉构件
+
+本次 macOS ARM64 任务因 GitHub 宿主容量不足，排队超时。随包 ARM64 库取自相同源码，
+使用 Zig 0.14.1 和 JDK 21 头文件在 Linux x86_64 上交叉编译，目标 `aarch64-macos.11.0`，
+静态链接 libc++。两次编译得到相同的 SHA-256。已检查 Mach-O、全部 JNI 导出与 ad hoc 签名的 213 个代码页。
+在 QEMU 中用最小测试对象执行该库的 ARM64 指令，验证版本、双精度、单线程、ABI 0 和 2 及 JNI 空参数处理。
+直接调用 `Graph::update` 的 512 组三转子双约束用例通过解析解、能量与收敛检查。
+仍需在 Apple Silicon 上验证 dyld 加载、JVM 对接以及完整的接触与动力图回归。
+
+在 Ubuntu 24.04 x86_64 或 WSL2，从 Spark-Core 根目录执行[交叉构建脚本](build-macos-arm64.sh)。
+需安装前文 Linux 构建的基础工具、Python 3 和 xz。首次构建将 Zig 下载到用户缓存并验证 SHA-256。
+
+~~~bash
+bash tools/native/build-macos-arm64.sh
+bash tools/native/build-macos-arm64.sh --install
+~~~
+
+首条命令只写入 `build/bullet-dp/`。带 `--install` 时，[静态检查](check-macos-arm64.py)通过后，
+脚本安装 ARM64 动态库、对应校验和与 [macOS-arm64-NOTICE.txt](../../src/main/resources/META-INF/licenses/macOS-arm64-NOTICE.txt)。
+脚本不运行 QEMU 或 macOS 回归。QEMU 指令测试针对本次构件，代码布局随链接结果变化。
+原生任务通过后，用上文导入脚本和该次运行编号指定 `-Architecture arm64 -Install`，
+再执行 `check`。原生构件使用系统 libc++，导入脚本保留交叉构建的许可说明。

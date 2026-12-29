@@ -19,26 +19,27 @@ public final class RotaryGraph implements AutoCloseable {
         SINGULAR, SLEEPING, UNSUPPORTED, DETACHED
     }
 
-    /** Angular momentum projected on the physical axis, independent of the graph. */
+    /** Persistent signed absolute angular velocity and polar moment of inertia. */
     public static final class Rotor {
         public final double inertia;
-        private double momentum;
+        private double angularVelocity;
         private RotaryGraph owner;
 
         /**
          * @param inertia polar moment in kg m^2
-         * @param momentum initial absolute spin momentum in N m s
+         * @param angularVelocity initial signed absolute angular velocity in rad/s
          */
-        public Rotor(double inertia, double momentum) {
+        public Rotor(double inertia, double angularVelocity) {
             if (!(inertia > 0) || !Double.isFinite(inertia)
-                    || !Double.isFinite(1 / inertia) || !Double.isFinite(momentum / inertia))
-                throw new IllegalArgumentException("Invalid rotor inertia or momentum");
+                    || !Double.isFinite(1 / inertia) || !Double.isFinite(angularVelocity))
+                throw new IllegalArgumentException("Invalid rotor inertia or angular velocity");
             this.inertia = inertia;
-            this.momentum = momentum;
+            this.angularVelocity = angularVelocity;
         }
 
-        public double momentum() { return momentum; }
-        public double absoluteOmega() { return momentum / inertia; }
+        public double absoluteOmega() { return angularVelocity; }
+        public double momentum() { return inertia * angularVelocity; }
+        public double kineticEnergy() { return 0.5 * momentum() * angularVelocity; }
         public boolean isAttached() { return owner != null; }
     }
 
@@ -109,7 +110,18 @@ public final class RotaryGraph implements AutoCloseable {
         private final ArrayList<Row> rows = new ArrayList<>();
         private boolean used;
 
-        /** Bind a persistent spin to a unit axis in housing-local coordinates. */
+        /**
+         * Use absolute speed for all rows. The body selects the simulation island
+         * and participates in wakeup only. The scalar spin has no housing reaction.
+         */
+        public Port absoluteRotor(Rotor rotor, PhysicsRigidBody islandAnchor) {
+            if (rotor == null || islandAnchor == null)
+                throw new IllegalArgumentException("Expected a rotor and an island anchor");
+            // ABI 2 reserves a zero axis for an independent scalar spin.
+            return add(new Port(this, rotor, islandAnchor, null, 0, 0, 0));
+        }
+
+        /** Use speed relative to the housing and apply reaction on its local unit axis. */
         public Port rotor(Rotor rotor, PhysicsRigidBody housing, double x, double y, double z) {
             if (rotor == null || housing == null || !(Math.abs(x*x + y*y + z*z - 1) < 1e-8))
                 throw new IllegalArgumentException("Expected a rotor, housing and unit axis");
@@ -189,7 +201,7 @@ public final class RotaryGraph implements AutoCloseable {
         if (space == null || !space.hasAssignedNativeObject() || space.getSolverType() != SolverType.SI)
             return false;
         try {
-            return abi(space.nativeId()) == 1;
+            return abi(space.nativeId()) == 2;
         } catch (UnsatisfiedLinkError absent) {
             return false;
         }
@@ -201,7 +213,7 @@ public final class RotaryGraph implements AutoCloseable {
      * No native address is used as an application persistence key.
      */
     public static RotaryGraph[] replace(PhysicsSpace space, RotaryGraph[] retire, Builder... install) {
-        if (!isSupported(space)) throw new UnsupportedOperationException("Rotary ABI 1 requires Dp SI");
+        if (!isSupported(space)) throw new UnsupportedOperationException("Rotary ABI 2 requires Dp SI");
         Registry registry = space.rotary;
         registry.checkThread(space);
         ArrayList<RotaryGraph> next = new ArrayList<>(registry.graphs);
@@ -284,7 +296,7 @@ public final class RotaryGraph implements AutoCloseable {
     }
     public double dt() { return result(def, 1); }
     public int iterations() { return (int) result(def, 2); }
-    /** Angular velocity relative to the housing in rad/s. */
+    /** Port speed in rad/s, absolute for absoluteRotor and relative for rotor and axle. */
     public double omega(Port port) { return result(port.builder, 3 + n + port.index); }
     /** Net constraint impulse, excluding applied source torque, in N m s. */
     public double impulse(Port port) { return result(port.builder, 3 + 2*n + port.index); }
@@ -358,8 +370,8 @@ public final class RotaryGraph implements AutoCloseable {
                     Port p = g.def.ports.get(i);
                     valid &= p.valid(space);
                     if (p.rotor != null) {
-                        g.input[1 + g.n + i] = p.rotor.momentum;
-                        wake |= g.input[1 + i] != 0 || p.rotor.momentum != 0;
+                        g.input[1 + g.n + i] = p.rotor.angularVelocity;
+                        wake |= g.input[1 + i] != 0 || p.rotor.angularVelocity != 0;
                     }
                 }
                 if (valid && wake) for (PhysicsRigidBody body : g.bodies) {
@@ -392,7 +404,7 @@ public final class RotaryGraph implements AutoCloseable {
                 if (g.status == Status.SOLVED) {
                     for (int i = 0; i < g.n; ++i) {
                         Port p = g.def.ports.get(i);
-                        if (p.rotor != null) p.rotor.momentum = g.output[3 + i];
+                        if (p.rotor != null) p.rotor.angularVelocity = g.output[3 + i];
                     }
                 }
             }

@@ -282,6 +282,8 @@ fun bulletProbe(taskName: String, entry: String, taskDescription: String) = task
     val arch = System.getProperty("os.arch").lowercase()
     val relative = when {
         os.startsWith("windows") && arch in listOf("amd64", "x86_64") -> "windows/x86_64/bulletjme.dll"
+        os.startsWith("mac") && arch in listOf("amd64", "x86_64") -> "macos/x86_64/libbulletjme.dylib"
+        os.startsWith("mac") && arch in listOf("aarch64", "arm64") -> "macos/arm64/libbulletjme.dylib"
         os == "linux" && arch in listOf("amd64", "x86_64") -> "linux/x86_64/libbulletjme.so"
         os == "linux" && arch in listOf("aarch64", "arm64") -> "linux/arm64/libbulletjme.so"
         else -> null
