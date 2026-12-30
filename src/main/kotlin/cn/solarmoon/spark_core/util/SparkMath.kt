@@ -19,6 +19,7 @@ import org.joml.Quaternionf
 import org.joml.Vector2d
 import org.joml.Vector3d
 import org.joml.Vector3f
+import org.joml.Vector4f
 import java.lang.Math
 import kotlin.math.abs
 import kotlin.math.asin
@@ -216,11 +217,11 @@ fun Transform.toMatrix4f(): org.joml.Matrix4f {
  */
 fun org.joml.Matrix4f.lerp(target: org.joml.Matrix4f, delta: Float): org.joml.Matrix4f {
     val t0 = Vector3f(); getTranslation(t0)
-    val r0 = Quaternionf(); getNormalizedRotation(r0)
+    val r0 = Quaternionf(); extractRotation(r0)
     val s0 = Vector3f(); getScale(s0)
 
     val t1 = Vector3f(); target.getTranslation(t1)
-    val r1 = Quaternionf(); target.getNormalizedRotation(r1)
+    val r1 = Quaternionf(); target.extractRotation(r1)
     val s1 = Vector3f(); target.getScale(s1)
 
     return org.joml.Matrix4f().translationRotateScale(
@@ -228,6 +229,23 @@ fun org.joml.Matrix4f.lerp(target: org.joml.Matrix4f, delta: Float): org.joml.Ma
         r0.slerp(r1, delta),
         s0.lerp(s1, delta)
     )
+}
+
+/** 先按列归一化移除缩放再取旋转；Matrix4f.getNormalizedRotation 会把非单位缩放混入四元数。 */
+private fun org.joml.Matrix4f.extractRotation(dest: Quaternionf): Quaternionf {
+    val rotation = org.joml.Matrix4f()
+    val column = Vector3f()
+    for (i in 0..2) {
+        getColumn(i, column)
+        val length = column.length()
+        if (length > 1e-8f) {
+            column.div(length)
+        } else {
+            column.set(if (i == 0) 1f else 0f, if (i == 1) 1f else 0f, if (i == 2) 1f else 0f)
+        }
+        rotation.setColumn(i, Vector4f(column.x, column.y, column.z, 0f))
+    }
+    return rotation.getNormalizedRotation(dest)
 }
 
 fun catmullromVector3f(prev: Vector3f, now: Vector3f, next: Vector3f, nextNext: Vector3f, t: Float): Vector3f {

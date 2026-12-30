@@ -63,10 +63,11 @@ public class ParticleRenderer {
 
         // Local space 模式：粒子坐标相对于 emitter，先通过变换矩阵偏移 PoseStack
         boolean localSpace = emitter.getDefinition().getEmitterPreset().hasLocalPosition();
+        Matrix4f localToWorld = null;
         if (localSpace) {
+            localToWorld = emitter.getInterpolatedTransform(partialTick);
             pose.pushPose();
-            Matrix4f transform = emitter.getTransform();
-            pose.last().pose().mul(transform);
+            pose.last().pose().mul(localToWorld);
         }
 
         // 快照视图矩阵（用于 DIRECTION_* / LOOKAT_DIRECTION 模式的轴向量计算）
@@ -90,7 +91,7 @@ public class ParticleRenderer {
             // 朝向计算与环境光采样共用插值后的世界坐标。
             Vector3f worldPos = TEMP_WORLD_POS.set(rx, ry, rz);
             if (localSpace) {
-                emitter.getTransform().transformPosition(worldPos);
+                localToWorld.transformPosition(worldPos);
             }
 
             BillboardHelper.renderBillboard(vc, pose, viewPose, camera,

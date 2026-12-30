@@ -10,6 +10,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.fml.loading.FMLEnvironment;
 import org.joml.Quaternionf;
 
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -58,6 +59,13 @@ public class ParticleEffects {
         return INSTANCE.playEffect(level, effectId, position, rotation, scale);
     }
 
+    /** 指定完整变换与初始 MoLang 变量表触发粒子效果。 */
+    public static UUID burst(Level level, ResourceLocation effectId,
+                             Vec3 position, Quaternionf rotation, Vec3 scale,
+                             Map<String, ? extends Number> variables) {
+        return INSTANCE.playEffect(level, effectId, position, rotation, scale, variables);
+    }
+
     /**
      * 触发持久粒子效果并绑定到定位器锚点。
      * 发射器每 tick 轮询锚点 locator 位姿以跟随移动（如炮口烟雾）。
@@ -71,6 +79,13 @@ public class ParticleEffects {
     public static UUID burstPersistent(Level level, ResourceLocation effectId,
                                         IParticleAnchor anchor, String locatorName) {
         return INSTANCE.playEffect(level, effectId, anchor, locatorName);
+    }
+
+    /** 触发持久粒子效果、绑定定位器锚点并提供初始 MoLang 变量表。 */
+    public static UUID burstPersistent(Level level, ResourceLocation effectId,
+                                        IParticleAnchor anchor, String locatorName,
+                                        Map<String, ? extends Number> variables) {
+        return INSTANCE.playEffect(level, effectId, anchor, locatorName, variables);
     }
 
     /**

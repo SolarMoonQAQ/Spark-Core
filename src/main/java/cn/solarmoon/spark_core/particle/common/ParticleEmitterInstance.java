@@ -42,6 +42,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class ParticleEmitterInstance {
 
     private static final AtomicInteger ID_COUNTER = new AtomicInteger(0);
+    /** 由引擎在每 tick / 每粒子求值前重新绑定的内置变量，禁止外部注入覆盖。 */
+    private static final Set<String> RESERVED_VARIABLES = Set.of(
+            "emitter_age", "emitter_lifetime",
+            "emitter_random_1", "emitter_random_2", "emitter_random_3", "emitter_random_4",
+            "particle_age", "particle_lifetime",
+            "particle_random_1", "particle_random_2", "particle_random_3", "particle_random_4");
 
     private final UUID instanceId = UUID.randomUUID();
     private final int localId = ID_COUNTER.incrementAndGet();
@@ -689,6 +695,21 @@ public class ParticleEmitterInstance {
     /** 获取完整变换矩阵。 */
     public Matrix4f getTransform() { return transform; }
 
+    /**
+     * 渲染线程按帧插值系数取发射器在上一 tick 与当前 tick 之间的位姿。
+     * <p>
+     * 局部空间粒子在发射器局部坐标中存储，渲染时需要把这个矩阵乘到粒子上，
+     * 才能与载具/实体模型使用同一个帧间插值相位。无历史位姿时返回当前位姿副本。
+     *
+     * @param partialTick 帧间插值系数，范围 0 到 1
+     * @return 新的位姿矩阵
+     */
+    public Matrix4f getInterpolatedTransform(float partialTick) {
+        if (oldTransform == null) return new Matrix4f(transform);
+        float delta = Float.isFinite(partialTick) ? Math.clamp(partialTick, 0f, 1f) : 1f;
+        return SparkMathKt.lerp(oldTransform, transform, delta);
+    }
+
     /** 设置完整变换矩阵。同时更新 oldTransform，避免与上次位姿产生错误插值。 */
     public void setTransform(Matrix4f mat) {
         transform.set(mat);
@@ -717,6 +738,84 @@ public class ParticleEmitterInstance {
     }
 
     public boolean isBoundToAnchor() { return anchor != null; }
+
+    /**
+     * 设置本实例的 MoLang 自定义变量。
+     * <p>
+     * 变量写入发射器实例私有的变量空间，对所有存活粒子共享且跨 tick 保留，
+     * 直到被新值覆盖、移除或实例过期。内置变量与定义内曲线名由引擎维护，不能通过本接口覆盖。
+     *
+     * @param name 裸变量名（JSON 中写作 {@code v.name} 或 {@code variable.name}）
+     * @param value 有限数值
+     * @throws IllegalArgumentException 名称为空、非法标识符、与内置变量或曲线重名，或值为 NaN/无穷
+     */
+    public void setVariable(String name, double value) {
+        validateVariableName(name);
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("MoLang variable value must be finite: " + name);
+        }
+        molang.setVariable(name, value);
+    }
+
+    /**
+     * 批量设置本实例的 MoLang 自定义变量，先校验全部条目再写入，失败时不留半更新状态。
+     *
+     * @param variables 变量名到有限数值的映射，不允许空键或空值
+     * @throws IllegalArgumentException 任一名称非法、与内置变量或曲线重名，或值不是有限数
+     */
+    public void setVariables(Map<String, ? extends Number> variables) {
+        Objects.requireNonNull(variables, "variables");
+        for (Map.Entry<String, ? extends Number> entry : variables.entrySet()) {
+            validateVariableName(entry.getKey());
+            Number value = entry.getValue();
+            if (value == null || !Double.isFinite(value.doubleValue())) {
+                throw new IllegalArgumentException("MoLang variable value must be finite: " + entry.getKey());
+            }
+        }
+        for (Map.Entry<String, ? extends Number> entry : variables.entrySet()) {
+            molang.setVariable(entry.getKey(), entry.getValue().doubleValue());
+        }
+    }
+
+    /**
+     * 移除本实例注入的 MoLang 自定义变量。
+     *
+     * @param name 裸变量名
+     * @throws IllegalArgumentException 名称非法、为内置保留名或与曲线重名
+     */
+    public void removeVariable(String name) {
+        validateVariableName(name);
+        molang.getContext().getVariableStorage().set(name, null);
+    }
+
+    /** 校验注入变量名，保证变量空间不与引擎内置绑定和曲线结果冲突。 */
+    private void validateVariableName(String name) {
+        Objects.requireNonNull(name, "name");
+        if (!isVariableIdentifier(name)) {
+            throw new IllegalArgumentException("MoLang variable name must be a bare identifier: " + name);
+        }
+        if (RESERVED_VARIABLES.contains(name.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("Reserved MoLang variable: " + name);
+        }
+        for (String curve : definition.getCurves().keySet()) {
+            String clean = curve.replace("variable.", "").replace("v.", "");
+            if (clean.equalsIgnoreCase(name)) {
+                throw new IllegalArgumentException("MoLang variable collides with curve: " + name);
+            }
+        }
+    }
+
+    /** 变量名只允许 ASCII 标识符，避免与 Molang 命名空间/路径语法混淆。 */
+    private static boolean isVariableIdentifier(String name) {
+        if (name.isEmpty()) return false;
+        char first = name.charAt(0);
+        if (!(first == '_' || first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z')) return false;
+        for (int i = 1; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')) return false;
+        }
+        return true;
+    }
 
     // ====== 运行时贴图 ======
 

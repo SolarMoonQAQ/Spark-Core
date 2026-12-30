@@ -5,6 +5,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -33,7 +34,21 @@ public class ServerParticleEffectPlayer implements IParticleEffectPlayer {
 
     @Override
     public UUID playEffect(Level level, ResourceLocation effectId,
+                           Vec3 position, Quaternionf rotation, Vec3 scale,
+                           Map<String, ? extends Number> variables) {
+        return null;
+    }
+
+    @Override
+    public UUID playEffect(Level level, ResourceLocation effectId,
                            IParticleAnchor anchor, String locatorName) {
+        return null;
+    }
+
+    @Override
+    public UUID playEffect(Level level, ResourceLocation effectId,
+                           IParticleAnchor anchor, String locatorName,
+                           Map<String, ? extends Number> variables) {
         return null;
     }
 

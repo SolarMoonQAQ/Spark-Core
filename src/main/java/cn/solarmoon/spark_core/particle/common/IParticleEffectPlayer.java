@@ -5,6 +5,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -42,6 +43,19 @@ public interface IParticleEffectPlayer {
                     Vec3 position, Quaternionf rotation, Vec3 scale);
 
     /**
+     * 在指定位置触发粒子效果，带旋转、缩放与初始 MoLang 变量。
+     * <p>
+     * 初始变量在建表后、首个 tick 求值前写入实例私有变量空间；变量对实例的所有存活粒子共享，
+     * 之后可通过 {@link ParticleEmitterInstance#setVariable} 实时更新。
+     *
+     * @param variables 初始变量表，裸变量名到有限数值；null 按空表处理，客户端会复制
+     * @return 效果实例 UUID，可用于停止
+     */
+    UUID playEffect(Level level, ResourceLocation effectId,
+                    Vec3 position, Quaternionf rotation, Vec3 scale,
+                    Map<String, ? extends Number> variables);
+
+    /**
      * 触发持久粒子效果并绑定到定位器锚点。
      * 发射器每 tick 从 anchor 轮询 locatorName 的实时位姿以跟随移动。
      *
@@ -53,6 +67,16 @@ public interface IParticleEffectPlayer {
      */
     UUID playEffect(Level level, ResourceLocation effectId,
                     IParticleAnchor anchor, String locatorName);
+
+    /**
+     * 触发持久粒子效果并绑定到定位器锚点，同时设置初始 MoLang 变量。
+     *
+     * @param variables 初始变量表，裸变量名到有限数值；null 按空表处理
+     * @return 效果实例 UUID，可用于停止
+     */
+    UUID playEffect(Level level, ResourceLocation effectId,
+                    IParticleAnchor anchor, String locatorName,
+                    Map<String, ? extends Number> variables);
 
     /**
      * 停止出生新粒子（双端可用），在场粒子按各自寿命走完。
