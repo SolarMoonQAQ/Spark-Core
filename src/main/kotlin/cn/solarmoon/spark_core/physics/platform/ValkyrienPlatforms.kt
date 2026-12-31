@@ -1,0 +1,109 @@
+package cn.solarmoon.spark_core.physics.platform
+
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.Level
+import net.minecraft.world.phys.AABB
+import net.minecraftforge.fml.ModList
+import org.joml.Vector3d
+import org.joml.Matrix3d
+import org.valkyrienskies.core.api.events.PhysTickEvent
+import org.valkyrienskies.core.api.ships.LoadedShip
+import org.valkyrienskies.core.api.ships.ServerShip
+import org.valkyrienskies.mod.api.vsApi
+import org.valkyrienskies.mod.api.shipWorld
+import org.valkyrienskies.mod.common.dimensionId
+import org.valkyrienskies.mod.common.isChunkInShipyard
+import org.valkyrienskies.core.api.world.connectivity.ConnectionStatus
+import net.minecraft.core.BlockPos
+import org.valkyrienskies.mod.common.getLoadedShipManagingPos
+import org.valkyrienskies.mod.common.getShipsIntersecting
+import java.util.function.Consumer
+
+/** 加载器主线程检测 VS。缺少可选模组时返回 null，避免解析实现类。 */
+internal fun platformSource(): PlatformSource? = if (ModList.get().isLoaded("valkyrienskies")) ValkyrienPlatforms else null
+
+private object ValkyrienPlatforms : PlatformSource {
+    /** 主线程通过已加载舰船表按 ID 查找，跨维度或卸载时返回 null。 */
+    override fun byId(level: Level, id: String): PlatformView? =
+        level.shipWorld?.loadedShips?.getById(id.toLong())?.view(level)
+
+    /** 主线程按船厂区块坐标查询已加载舰船，未命中返回 null。 */
+    override fun at(level: Level, x: Int, z: Int): PlatformView? = level.getLoadedShipManagingPos(x, z)?.view(level)
+
+    /** 主线程通过加载表核实空间索引命中的舰船，跳过未加载的船厂数据。 */
+    override fun intersecting(level: Level, bounds: AABB): Iterable<PlatformView> {
+        val loaded = level.shipWorld?.loadedShips ?: return emptyList()
+        return level.getShipsIntersecting(bounds).mapNotNull { MovingPlatforms.guarded { loaded.getById(it.id)?.view(level) } }
+    }
+
+    /** 主线程复制舰船姿态、速度及反馈资格。静态船保留区块查询和碰撞支撑。 */
+    private fun LoadedShip.view(level: Level): PlatformView? {
+        if (chunkClaimDimension != level.dimensionId) return null
+        val pose = transform
+        val frame = PlatformFrame.capture(chunkClaimDimension, id.toString(),
+            pose.positionInShip, pose.positionInWorld, pose.shipToWorldRotation, pose.shipToWorldScaling,
+            velocity, angularVelocity, acceptsReactions = this is ServerShip && !isStatic) ?: return null
+        val box = worldAABB
+        val bounds = AABB(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ())
+        return PlatformView(this, frame, bounds) { x, z ->
+            if (level.getLoadedShipManagingPos(x, z)?.id != id) null else level.chunkSource.getChunkNow(x, z)
+        }
+    }
+
+    /** 主线程用船厂局部空气格查询 VS 连通性，未知状态按外界水体处理。 */
+    override fun sealed(level: Level, pos: BlockPos): Boolean {
+        val world = level.shipWorld ?: return false
+        return level.getShipsIntersecting(AABB(pos)).any { ship ->
+            val local = BlockPos.containing(ship.worldToShip.transformPosition(
+                Vector3d(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+            ).mc())
+            world.isIsolatedAir(local.x, local.y, local.z, level.dimensionId) == ConnectionStatus.DISCONNECTED
+        }
+    }
+
+    /** 主线程判断船厂保留区域，船舶卸载时仍能屏蔽其存储区块。 */
+    override fun isStorage(level: Level, x: Int, z: Int): Boolean = level.isChunkInShipyard(x, z)
+
+    private val targets = java.util.concurrent.ConcurrentHashMap<String, PlatformReactions>()
+    private var unsubscribe: (() -> Unit)? = null
+
+    /** 主线程按维度注册，所有维度共用一个 VS 监听器。最后一个世界离开时解绑。 */
+    override fun listen(level: ServerLevel, reactions: PlatformReactions): () -> Unit {
+        val dimension = level.dimensionId
+        if (unsubscribe == null) {
+            val listener = vsApi.physTickEvent.on(Consumer<PhysTickEvent>(::apply))
+            unsubscribe = { listener.unregister() }
+        }
+        targets[dimension] = reactions
+        return {
+            targets.remove(dimension, reactions)
+            if (targets.isEmpty()) {
+                unsubscribe?.invoke()
+                unsubscribe = null
+            }
+        }
+    }
+
+    /** VS 物理线程只读本步物理舰船。各时间片的冲量除以完整步长，合力作用于质心。 */
+    private fun apply(event: PhysTickEvent) {
+        val world = event.world
+        val reactions = targets[world.dimension] ?: return
+        val dt = event.delta
+        for (impulse in reactions.take(world.dimension, dt)) reactions.applySafely {
+            val frame = impulse.frame
+            val ship = world.getShipById(frame.id.toLong()) ?: return@applySafely
+            if (ship.isStatic) return@applySafely
+            val pose = ship.transform
+            if (pose.positionInShip.distanceSquared(frame.localPivot.vector()) > 1e-8 ||
+                !frame.matchesMotion(pose.positionInWorld.mc()) ||
+                kotlin.math.abs(pose.shipToWorldRotation.dot(frame.rotation())) < 0.85) return@applySafely
+            val scale = impulse.scale(ship.mass, Matrix3d(ship.momentOfInertia).invert(), pose.shipToWorldRotation)
+            if (scale <= 0.0) return@applySafely
+            val force = impulse.linear.vector().mul(scale / dt)
+            val torque = impulse.angular.vector().mul(scale / dt)
+            if (!force.isFinite || !torque.isFinite) return@applySafely
+            ship.applyWorldForceToBodyPos(force, Vector3d())
+            ship.applyWorldTorque(torque)
+        }
+    }
+}

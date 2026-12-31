@@ -12,6 +12,26 @@ import kotlin.math.abs
 class CreateContraptionSyncStateTest {
 
     @Test
+    fun `同刻重复采样共用上一刻基准并按实际间隔计算差分`() {
+        val state = CreateContraptionSyncState()
+        fun sample(tick: Long, x: Double) {
+            state.updateLastTransform(Vec3(x, 0.0, 0.0), 0f, x.toFloat() * 3f, 0f, 0f, tick)
+        }
+        sample(1, 0.5)
+        sample(1, 1.0)
+        assertEquals(Vec3.ZERO, state.latestSnapshot!!.linearVelocity)
+        sample(2, 1.25)
+        sample(2, 2.0)
+        assertEquals(20.0, state.latestSnapshot!!.linearVelocity.x, 1e-6)
+        assertEquals(Math.PI / 3, state.latestSnapshot!!.angularVelocityRad.y, 1e-5)
+        sample(5, 5.0)
+        assertEquals(20.0, state.latestSnapshot!!.linearVelocity.x, 1e-6)
+        assertEquals(Math.PI / 3, state.latestSnapshot!!.angularVelocityRad.y, 1e-5)
+        sample(0, 0.0)
+        assertEquals(Vec3.ZERO, state.latestSnapshot!!.linearVelocity)
+    }
+
+    @Test
     fun `first update publishes zero linear and angular velocity at non-zero origin`() {
         val state = CreateContraptionSyncState()
         state.updateLastTransform(Vec3(100.0, 64.0, -200.0), 15f, 90f, -10f, 30f)

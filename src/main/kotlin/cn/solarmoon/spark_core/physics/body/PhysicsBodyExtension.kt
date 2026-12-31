@@ -17,8 +17,12 @@ fun stateOf(collisionObject: PhysicsCollisionObject): PhysicsBodyState = collisi
 var PhysicsCollisionObject.owner: PhysicsHost?
     get() = userObject as? PhysicsHost
     set(value) {
-        val event = triggerEvent(PhysicsBodyEvent.OwnerChanged(owner, value))
+        val previous = owner
+        val event = triggerEvent(PhysicsBodyEvent.OwnerChanged(previous, value))
         val value = event.newOwner
+        if (previous !== value && previous is RigidBodyEntity && previous.body === this) {
+            previous.movingTerrainControlled = false
+        }
         value?.let {
             it.allPhysicsBodies[name] = this
         } ?: owner?.allPhysicsBodies?.remove(name)

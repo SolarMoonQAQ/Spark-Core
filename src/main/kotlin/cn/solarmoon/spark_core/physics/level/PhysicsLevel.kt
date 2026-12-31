@@ -1,11 +1,15 @@
 package cn.solarmoon.spark_core.physics.level
 
 import cn.solarmoon.spark_core.SparkCore
+import cn.solarmoon.spark_core.SparkCoreConfig
 import cn.solarmoon.spark_core.event.PhysicsEntityTickEvent
 import cn.solarmoon.spark_core.event.PhysicsLevelTickEvent
 import cn.solarmoon.spark_core.event.PhysicsSnapshotReadyEvent
 import cn.solarmoon.spark_core.physics.PhysicsHost
 import cn.solarmoon.spark_core.physics.body.*
+import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
+import cn.solarmoon.spark_core.physics.platform.PlatformContacts
+import cn.solarmoon.spark_core.physics.platform.PlatformTerrain
 import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import cn.solarmoon.spark_core.physics.terrain.FluidSample
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager
@@ -159,6 +163,12 @@ abstract class PhysicsLevel(
 
     //地形碰撞相关
     lateinit var terrainManager: PhysicsChunkManager
+    internal var platformTerrain: PlatformTerrain? = null
+        private set
+    @Volatile
+    internal var platformContacts: PlatformContacts? = null
+    private var roundSteps = 1
+    private var roundIndex = 0
     lateinit var blockShapeManager: BlockShapeManager
     /** 物理线程专用地形微体素读写入口（投射物穿透查询与预测性挖掘）。 */
     lateinit var terrainVoxels: PhysicsTerrainVoxels
@@ -190,7 +200,7 @@ abstract class PhysicsLevel(
         }
     }
 
-    /** 物理线程异常既要通知等待者，也要进入原有的协程异常处理。 */
+    /** 物理线程发生异常时通知等待者，并交由协程异常处理器处理。 */
     private inline fun completeRequest(done: CompletableFuture<Unit>?, action: () -> Unit) {
         try {
             action()
@@ -235,7 +245,11 @@ abstract class PhysicsLevel(
         }
     }
 
-    /** [stepPhysics] 的一轮步进本体；RUNNING/IDLE 的状态恢复由调用方在 finally 里负责。 */
+    /**
+     * 物理线程执行一轮步进，整轮使用相同的子步数，调用方在 finally 中恢复状态。
+     * @param fixedStep 单个子步的时长，单位为秒
+     * @param ticker 本轮计时起点，单位为纳秒
+     */
     private fun runStepRound(fixedStep: Float, ticker: Long) {
         val stepSleepTime = if (targetStepTime > 0) {
             // 仅当设置了目标步进时间才插入休眠（targetStepTime=0 表示尽可能快完成，不休眠）
@@ -244,7 +258,9 @@ abstract class PhysicsLevel(
             0L
         }
         // 动态步进次数
-        repeat(dynamicRepeat) { stepIndex ->
+        roundSteps = dynamicRepeat
+        repeat(roundSteps) { stepIndex ->
+            roundIndex = stepIndex
             tickCount++
             world.update(fixedStep, 0, false, true, false, true)
 
@@ -374,6 +390,8 @@ abstract class PhysicsLevel(
         // 收集所有需要激活地形的刚体的包围盒
         val buildBoxes = mutableListOf<AABB>()
         val activationBoxes = mutableListOf<AABB>()
+        val platformBoxes = platformTerrain?.let { mutableListOf<AABB>() }
+        val movingTerrainEnabled = platformBoxes != null && world.isOverlapFilterEnabled
 
         // 遍历所有碰撞对象，更新其状态
         world.forEachCollisionObject {
@@ -381,11 +399,16 @@ abstract class PhysicsLevel(
             stateOf(it).update()
             // 收集所有需要激活地形的刚体的包围盒
             val owner = it.owner
+            val controlsMotion = movingTerrainEnabled && owner !is PhysicsChunkSection && PlatformTerrain.accepts(it)
+            if (owner is RigidBodyEntity && owner.body === it) owner.movingTerrainControlled = controlsMotion
             if (!it.isStatic && owner !is PhysicsChunkSection) {
                 // 仅与地形碰撞组的刚体才驱动地形构建/激活（载具、物理实体等）
                 // 玩家默认刚体不碰撞地形（见 CollisionFuncApplier），也不应驱动物理地形加载
                 if (it.collideWithGroups and CollisionGroups.TERRAIN != 0)
-                    if (owner !is RigidBodyEntity || (owner.isActive)) {
+                    if (owner is RigidBodyEntity && !owner.isActive) {
+                        // 休眠刚体也必须保留承托它的移动甲板，直至甲板离开或卸载。
+                        if (controlsMotion) platformBoxes?.add(stateOf(it).absoluteAabb())
+                    } else {
                         // 双精度绝对包围盒：float 的 cachedBoundingBox 在大坐标处会把盒子量化到格栅上，
                         // 导致远处地形不激活/掉出世界（决策 D4、D9）
                         var aabb = stateOf(it).absoluteAabb()
@@ -396,6 +419,7 @@ abstract class PhysicsLevel(
                         }
                         buildBoxes.add(aabb)
                         activationBoxes.add(aabb)
+                        if (controlsMotion) platformBoxes?.add(aabb)
                     }
             }
         }
@@ -408,6 +432,8 @@ abstract class PhysicsLevel(
             terrainManager.syncVoxelDamageToPhysics(serverLevel)
         }
         terrainManager.updateDirtySections()
+        platformContacts?.wetness?.sample(mcLevel)
+        if (platformBoxes != null) platformTerrain?.collect(platformBoxes)
         terrainManager.updateBuild(buildBoxes)
         terrainManager.updateActivation(activationBoxes)
         // 清理过期的预约调度（投射物区块加载释放）
@@ -441,7 +467,16 @@ abstract class PhysicsLevel(
         startRuntime(onInitialized)
     }
 
+    /**
+     * 主线程绑定平台引擎并启动物理世界。
+     * @param onInitialized 世界初始化完成时在物理线程执行的回调，可为空
+     */
     private fun startRuntime(onInitialized: (() -> Unit)? = null) {
+        val level = mcLevel as? ServerLevel
+        val source = MovingPlatforms.source
+        if (level != null && source != null && SparkCoreConfig.MOVING_TERRAIN.get()) {
+            platformTerrain = PlatformTerrain(this, level, source, SparkCoreConfig.PLATFORM_FEEDBACK.get())
+        }
         PhysicsRigidBody.logger2.setLevel(java.util.logging.Level.WARNING) // 防止创建log刷屏
         New6Dof.logger2.setLevel(java.util.logging.Level.WARNING)
         SparkCore.LOGGER.info(
@@ -496,6 +531,7 @@ abstract class PhysicsLevel(
         snapshot = null
     }
 
+    /** 主线程等待物理线程退出，解除平台监听并释放本轮物理世界资源。 */
     private fun stopRuntime() {
         // 先等最后一个 native 步进返回，再移除刚体和地形；不能只取消协程后立即清理。
         physicsJob?.let { job -> runBlocking { job.cancelAndJoin() } }
@@ -506,6 +542,9 @@ abstract class PhysicsLevel(
         physicsTickChannel.tryReceive() // 丢弃旧循环未消费的请求，不能给新世界多跑一步。
         stateFlow.value = PhysicsLevelState.IDLE
 
+        platformTerrain?.stop()
+        platformTerrain = null
+        platformContacts = null
         if (::terrainManager.isInitialized) terrainManager.destroy()
         if (::blockShapeManager.isInitialized) blockShapeManager.clear()
         if (::world.isInitialized) world.destroy()
@@ -527,7 +566,13 @@ abstract class PhysicsLevel(
         restartRequested.set(true)
     }
 
+    /**
+     * 物理线程在接触求解前同步运动地形并分发预步事件。
+     * @param space 当前实时空间
+     * @param timeStep 子步时长，单位为秒
+     */
     override fun prePhysicsTick(space: PhysicsSpace, timeStep: Float) {
+        platformTerrain?.beforeStep(roundIndex, roundSteps)
         world.forEachCollisionObject { pco ->
             pco.isColliding = false
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Pre())
@@ -541,7 +586,15 @@ abstract class PhysicsLevel(
         }
     }
 
+    /**
+     * 物理线程先读取本步平台接触，再向刚体分发求解结果。
+     * @param space 当前实时空间
+     * @param timeStep 子步时长，单位为秒
+     */
     override fun physicsTick(space: PhysicsSpace, timeStep: Float) {
+        val feedback = platformTerrain?.reactions
+        platformContacts?.afterStep(world, feedback)
+        if (roundIndex == roundSteps - 1) feedback?.publish()
         world.forEachCollisionObject { pco ->
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Post())
         }

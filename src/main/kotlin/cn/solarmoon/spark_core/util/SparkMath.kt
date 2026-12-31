@@ -6,6 +6,7 @@ import com.jme3.math.FastMath
 import com.jme3.math.Matrix4f
 import com.jme3.math.Quaternion
 import com.jme3.math.Transform
+import com.simsilica.mathd.Quatd
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Vec3i
 import net.minecraft.util.Mth
@@ -194,6 +195,9 @@ fun Matrix3f.copy() = Matrix3f(
 fun Quaternion.toQuaternionf() = Quaternionf(x, y, z, w)
 
 fun Quaternionf.toBQuaternion() = Quaternion(x, y, z, w)
+
+/** 主线程或物理线程按 xyzw 分量复制旋转，返回 Bullet 双精度四元数。 */
+fun Quaterniond.toBQuaternion() = Quatd(x, y, z, w)
 
 fun Transform.lerp(target: Transform, delta: Float) = Transform(
     translation.toVector3f().lerp(target.translation.toVector3f(), delta).toBVector3f(),

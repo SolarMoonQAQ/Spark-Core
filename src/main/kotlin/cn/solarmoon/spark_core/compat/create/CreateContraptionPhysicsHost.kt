@@ -1,25 +1,27 @@
 package cn.solarmoon.spark_core.compat.create
 
-import cn.solarmoon.spark_core.physics.PhysicsHost
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
+import cn.solarmoon.spark_core.physics.body.ManifoldPoint
 import cn.solarmoon.spark_core.physics.body.onPrePhysicsTick
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.physics.level.PhysicsWorld
+import cn.solarmoon.spark_core.physics.platform.ContraptionView
+import cn.solarmoon.spark_core.physics.platform.PlatformFrame
+import cn.solarmoon.spark_core.physics.platform.PlatformSurface
 import cn.solarmoon.spark_core.physics.toVec3d
+import cn.solarmoon.spark_core.util.PPhase
 import cn.solarmoon.spark_core.util.Subscription
 import cn.solarmoon.spark_core.util.toBQuaternion
 import com.jme3.bullet.collision.PhysicsCollisionObject
-import com.jme3.bullet.collision.shapes.BoxCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity
 import com.simibubi.create.content.contraptions.Contraption
-import com.simibubi.create.content.contraptions.ContraptionCollider
-import com.simsilica.mathd.Vec3d
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaternionf
-import java.lang.ref.WeakReference
+import java.util.UUID
 
 /**
  * 物理线程运动学刚体外推与速度写入器。
@@ -38,29 +40,46 @@ internal class ContraptionKinematicStepper {
     private var lastProcessedSnapshot: ContraptionSyncSnapshot? = null
     private var accumulatedTime: Float = 0f
     private var lastClampedTime: Float = 0f
-    private var extrapolationOrigin: Vec3 = Vec3.ZERO
-    private var extrapolationOriginRot: Quaternionf = Quaternionf()
+    private var position = Vec3.ZERO
+    private var rotation = Quaternionf()
+    private var linear = Vec3.ZERO
+    private var angular = Vec3.ZERO
 
+    /** 物理线程冻结本子步实际写入 Bullet 的位置和速度，含外推限幅。 */
+    fun frame(dimension: String, id: UUID): PlatformFrame =
+        PlatformFrame.contraption(dimension, id, position, rotation, linear, angular)
+
+    /**
+     * 物理线程在挂入碰撞体前应用完整样本，首刻差分速度为零。
+     * @param body 装置运动学刚体
+     * @param snapshot 第一份主线程姿态样本
+     */
     fun applyInitial(body: PhysicsRigidBody, snapshot: ContraptionSyncSnapshot) {
         if (lastProcessedSnapshot != null) return
         lastProcessedSnapshot = snapshot
         accumulatedTime = 0f
         lastClampedTime = 0f
-        extrapolationOrigin = snapshot.position
-        extrapolationOriginRot = Quaternionf(snapshot.rotation)
+        position = snapshot.position
+        rotation = snapshot.rotation
         body.setPhysicsLocationDp(snapshot.position.toVec3d())
         body.setPhysicsRotation(snapshot.rotation.toBQuaternion())
-        body.setLinearVelocityDp(Vec3d(0.0, 0.0, 0.0))
-        body.setAngularVelocityDp(Vec3d(0.0, 0.0, 0.0))
+        linear = snapshot.linearVelocity
+        angular = snapshot.angularVelocityRad
+        body.setLinearVelocityDp(linear.toVec3d())
+        body.setAngularVelocityDp(angular.toVec3d())
     }
 
+    /**
+     * 物理线程将最近一次采样外推至本子步。
+     * @param body 装置运动学刚体
+     * @param snapshot 最近一次主线程姿态样本
+     * @param fixedDt 子步时长，单位为秒
+     */
     fun step(body: PhysicsRigidBody, snapshot: ContraptionSyncSnapshot, fixedDt: Float) {
         if (snapshot !== lastProcessedSnapshot) {
             lastProcessedSnapshot = snapshot
             accumulatedTime = 0f
             lastClampedTime = 0f
-            extrapolationOrigin = snapshot.position
-            extrapolationOriginRot = Quaternionf(snapshot.rotation)
         }
 
         val prevClamped = lastClampedTime
@@ -68,11 +87,11 @@ internal class ContraptionKinematicStepper {
         val clampedTime = accumulatedTime.coerceAtMost(MAX_EXTRAPOLATION_SECONDS)
         lastClampedTime = clampedTime
 
-        val extrapolatedPos = extrapolationOrigin.add(
+        position = snapshot.position.add(
             snapshot.linearVelocity.scale(clampedTime.toDouble())
         )
-        val extrapolatedRot = CreateContraptionSyncState.integrateWorldRotation(
-            extrapolationOriginRot,
+        rotation = CreateContraptionSyncState.integrateWorldRotation(
+            snapshot.rotation,
             snapshot.angularVelocityRad,
             clampedTime
         )
@@ -83,230 +102,148 @@ internal class ContraptionKinematicStepper {
         } else {
             0.0
         }
-        val effectiveLinearVel = snapshot.linearVelocity.scale(effectiveScale)
-        val effectiveAngularVel = snapshot.angularVelocityRad.scale(effectiveScale)
+        linear = snapshot.linearVelocity.scale(effectiveScale)
+        angular = snapshot.angularVelocityRad.scale(effectiveScale)
 
-        body.setPhysicsLocationDp(extrapolatedPos.toVec3d())
-        body.setPhysicsRotation(extrapolatedRot.toBQuaternion())
-        body.setLinearVelocityDp(effectiveLinearVel.toVec3d())
-        body.setAngularVelocityDp(effectiveAngularVel.toVec3d())
+        body.setPhysicsLocationDp(position.toVec3d())
+        body.setPhysicsRotation(rotation.toBQuaternion())
+        body.setLinearVelocityDp(linear.toVec3d())
+        body.setAngularVelocityDp(angular.toVec3d())
     }
 }
 
-/**
- * Create 装置在 Spark 物理系统中的宿主对象
- *
- * 职责：
- * 1) 持有并管理装置对应的运动学刚体；
- * 2) 管理"子形状索引 -> 本地方块坐标"映射；
- * 3) 提供碰撞命中查询方法（按子形状ID / 按碰撞点位置）；
- * 4) 通过速度外推消除主线程20Hz与物理线程100Hz之间的抖振。
- */
-class CreateContraptionPhysicsHost(
-    override val physicsLevel: PhysicsLevel
-) : PhysicsHost {
+/** 一个装置只占用一个运动学刚体。主线程采集方块和动画，物理线程独占刚体与接触索引。 */
+internal class CreateContraptionPhysicsHost(
+    override val physicsLevel: PhysicsLevel,
+    entity: AbstractContraptionEntity,
+    val contraption: Contraption
+) : PlatformSurface {
+    val id: UUID = entity.uuid
+    private val dimension = physicsLevel.mcLevel.dimension().location().toString()
+    private val taskKey = "spark:create:$id"
+    private val syncState = CreateContraptionSyncState()
+    private var sampled: CreateContraptionShapeBuilder? = null
+    @Volatile private var disposed = false
 
-    companion object {
-        /**
-         * 从接触法线方向回退的默认偏移量（世界坐标单位：方块）
-         *
-         * 该值用于边界点容错，避免因浮点误差落入空气块
-         */
-        private const val CONTACT_BACKOFF = 1.0e-3
-    }
-
-    /**
-     * 物理宿主管理的所有碰撞体
-     *
-     * 当前实现仅使用一个主刚体：`contraption_body`
-     */
-    override val allPhysicsBodies: MutableMap<String, PhysicsCollisionObject> = mutableMapOf()
-
-    /**
-     * 装置主刚体（运动学刚体）
-     */
-    val body: PhysicsRigidBody = PhysicsRigidBody(BoxCollisionShape(1f), 0f).apply {
-        name = "create_contraption_body"
-        isKinematic = true
-        owner = this@CreateContraptionPhysicsHost
-        collisionGroup = CollisionGroups.TERRAIN
-        collideWithGroups = CollisionGroups.PHYSICS_BODY
-        shouldShowDebugBoxWhenNonColldeWith = true
-    }
-
-    /**
-     * 同步状态缓存
-     */
-    val syncState = CreateContraptionSyncState()
-
-    /**
-     * 当前绑定的装置对象
-     */
-    var currentContraption: Contraption? = null
+    override val allPhysicsBodies = mutableMapOf<String, PhysicsCollisionObject>()
+    private var sample = samplePose(entity)
+    override var frame = PlatformFrame.contraption(dimension, id, sample.position, sample.rotation,
+        sample.linearVelocity, sample.angularVelocityRad)
         private set
+    private var space: PhysicsWorld? = null
+    private var body: PhysicsRigidBody? = null
+    private var subscription: Subscription? = null
+    private var geometry: CreateContraptionShapeBuilder? = null
+    private var children: List<BlockPos> = emptyList()
 
     /**
-     * 当前绑定的装置实体弱引用。
-     *
-     * 设计原因：
-     * - 避免 Host 强持有实体导致世界卸载后对象无法回收；
-     * - 供世界点反算接口直接获取实体姿态，不再依赖全局 `entityId -> entity` 查询。
+     * 主线程按游戏刻采样装置枢轴和旋转，构造时即提供有效的接触面位姿。
+     * @param entity 当前装置实体
+     * @return 首份样本的差分速度为零，同一刻内复用相同的差分基准
      */
-    private var entityRef: WeakReference<AbstractContraptionEntity>? = null
-
-    /**
-     * 子形状索引到本地方块坐标映射
-     */
-    @Volatile
-    private var childShapeToLocalBlock: Map<Int, BlockPos> = emptyMap()
-
-    /**
-     * 本地方块坐标到方块状态映射
-     */
-    @Volatile
-    private var localBlockStates: Map<BlockPos, BlockState> = emptyMap()
-
-    /**
-     * 主线程构建完成、等待物理线程应用的最新碰撞形状结果。
-     */
-    @Volatile
-    private var pendingShapeResult: CreateContraptionShapeBuilder.BuildResult? = null
-
-    /**
-     * 宿主是否已释放（实体离场或世界卸载）。
-     */
-    @Volatile
-    var isDisposed: Boolean = false
-        private set
-
-    private val prePhysicsSub: Subscription = body.onPrePhysicsTick { onPhysicsTick() }
-
-    // ========== 物理线程本地外推状态 ==========
-
-    private val kinematicStepper = ContraptionKinematicStepper()
-
-    fun markShapeDirty() {
-        syncState.markShapeDirty()
+    private fun samplePose(entity: AbstractContraptionEntity): ContraptionSyncSnapshot {
+        val angles = entity.rotationState
+        syncState.updateLastTransform(entity.anchorVec.add(0.5, 0.5, 0.5),
+            angles.xRotation, angles.yRotation, angles.zRotation, angles.secondYRotation, entity.level().gameTime)
+        return checkNotNull(syncState.latestSnapshot)
     }
 
-    fun bindEntity(entity: AbstractContraptionEntity) {
-        entityRef = WeakReference(entity)
+    /** 主线程丢弃失效的形状样本，物理线程持有的结构在下一次预步整体切换。 */
+    fun invalidateShape() {
+        sampled = null
     }
 
+    /**
+     * 主线程采样装置并按实体合并排队任务，同一份结构用于本刻的射线与物理查询。
+     * @param entity 当前装置实体
+     * @return 主线程查询使用的逻辑姿态与局部方块快照
+     */
+    fun onSyncTick(entity: AbstractContraptionEntity): ContraptionView {
+        val structure = sampled ?: CreateContraptionShapeBuilder(contraption).also { sampled = it }
+        val snapshot = samplePose(entity)
+        val pose = PlatformFrame.contraption(dimension, id, snapshot.position, snapshot.rotation,
+            snapshot.linearVelocity, snapshot.angularVelocityRad)
+        physicsLevel.submitDeduplicatedTask(taskKey, PPhase.PRE) {
+            if (!disposed) apply(structure, snapshot)
+        }
+        return ContraptionView(pose, entity.boundingBox, structure.states, structure.shapes)
+    }
+
+    /**
+     * 物理线程在预步应用成对的结构和位姿。材质更新保留流形，拓扑变化只清理受影响刚体的接触缓存。
+     * @param structure 装置局部结构
+     * @param snapshot 本刻位姿与速度
+     */
+    private fun apply(structure: CreateContraptionShapeBuilder, snapshot: ContraptionSyncSnapshot) {
+        sample = snapshot
+        val world = physicsLevel.world
+        if (space !== world) {
+            detach()
+            geometry = null
+            space = world
+        }
+        val old = geometry
+        if (old === structure) return
+        geometry = structure
+        if (old?.shapes == structure.shapes) return
+        if (structure.shapes.isEmpty()) {
+            detach()
+            return
+        }
+        val nextChildren = ArrayList<BlockPos>()
+        val shape = structure.build(physicsLevel.blockShapeManager, nextChildren)
+        if (nextChildren.isEmpty()) {
+            detach()
+            return
+        }
+        val current = body
+        if (current != null) {
+            world.replaceContraptionShape(current, shape)
+            children = nextChildren
+            return
+        }
+        children = nextChildren
+        val deck = PhysicsRigidBody(shape, 0f).apply {
+            name = "create_contraption_body"
+            isKinematic = true
+            owner = this@CreateContraptionPhysicsHost
+            collisionGroup = CollisionGroups.TERRAIN
+            collideWithGroups = CollisionGroups.PHYSICS_BODY
+            shouldShowDebugBoxWhenNonColldeWith = true
+        }
+        body = deck
+        val stepper = ContraptionKinematicStepper()
+        stepper.applyInitial(deck, snapshot)
+        frame = stepper.frame(dimension, id)
+        subscription = deck.onPrePhysicsTick {
+            stepper.step(deck, sample, 1f / physicsLevel.tps)
+            frame = stepper.frame(dimension, id)
+        }
+        physicsLevel.world.attachBody(deck)
+    }
+
+    /** 物理线程释放本实例的刚体与接触索引。物理世界重启后由已关闭的空间负责回收其成员。 */
+    private fun detach() {
+        subscription?.dispose()
+        subscription = null
+        body?.let {
+            if (space === physicsLevel.world) physicsLevel.world.detachBody(it)
+            it.owner = null
+        }
+        body = null
+        children = emptyList()
+    }
+
+    /** 主线程撤销待执行的同步，物理线程在安全阶段摘除装置。 */
     fun dispose() {
-        isDisposed = true
-        prePhysicsSub.dispose()
+        disposed = true
+        if (!physicsLevel.isTaskOfficeClosed) physicsLevel.submitImmediateTask { detach() }
     }
 
-    /**
-     * 主线程调用（20Hz）：构建待替换的碰撞形状并发布不可变位姿/速度快照。
-     *
-     * 绝不从主线程直接修改 Bullet 刚体的 `collisionShape` 或位姿，
-     * 所有原生写入统一在物理线程 [applyPendingStateOnPhysicsThread] 与 [onPhysicsTick] 中执行。
-     */
-    fun onSyncTick(entity: AbstractContraptionEntity) {
-        if (isDisposed) return
-        bindEntity(entity)
-        val contraption = entity.contraption ?: return
-        currentContraption = contraption
+    /** 物理线程优先按子形状定位，缺少子形状编号时用本子步姿态反算。 */
+    override fun contactBlock(point: ManifoldPoint): BlockPos =
+        children.getOrNull(point.triangleIndex) ?: super.contactBlock(point)
 
-        if (syncState.bindContraption(contraption)) {
-            // 装置实例切换时，更新“contraption -> host”注册关系并强制重建形状
-            CreateContraptionPhysicsApplier.bindContraption(contraption, this)
-        }
-
-        if (syncState.consumeShapeDirty()) {
-            // 在主线程安全读取 Contraption / BlockState，仅构造未挂载的复合形状供物理线程切换。
-            pendingShapeResult = CreateContraptionShapeBuilder.build(contraption)
-        }
-
-        val anchor = entity.anchorVec
-        val bodyOrigin = anchor.add(0.5, 0.5, 0.5)
-        val rotationState = entity.rotationState
-
-        syncState.updateLastTransform(
-            bodyOrigin,
-            rotationState.xRotation,
-            rotationState.yRotation,
-            rotationState.zRotation,
-            rotationState.secondYRotation
-        )
-    }
-
-    /**
-     * 物理线程调用：在刚体入世前应用主线程准备好的初始形状与位姿，避免第 0 帧停在原点。
-     */
-    fun applyPendingStateOnPhysicsThread() {
-        applyPendingShape()
-        val snapshot = syncState.latestSnapshot ?: return
-        kinematicStepper.applyInitial(body, snapshot)
-    }
-
-    /**
-     * 物理线程每次 substep 前调用（100Hz）。
-     *
-     * 先应用待切换的碰撞形状，再从最新同步快照出发做速度外推并显式写入运动学速度。
-     */
-    fun onPhysicsTick() {
-        if (isDisposed) return
-        applyPendingShape()
-        val snapshot = syncState.latestSnapshot ?: return
-        val fixedDt = 1f / physicsLevel.tps
-        kinematicStepper.step(body, snapshot, fixedDt)
-    }
-
-    fun onPhysicsTick(@Suppress("UNUSED_PARAMETER") entity: AbstractContraptionEntity) = onPhysicsTick()
-
-    private fun applyPendingShape() {
-        val pending = pendingShapeResult ?: return
-        pendingShapeResult = null
-        body.collisionShape = pending.shape
-        childShapeToLocalBlock = pending.childShapeToLocalBlock
-        localBlockStates = pending.localBlockStates
-    }
-
-    fun getContactBlockPosByChildShapeId(childShapeId: Int): BlockPos? {
-        return childShapeToLocalBlock[childShapeId]
-    }
-
-    /**
-     * 根据子形状 ID 查询命中的 BlockState
-     */
-    fun getContactBlockStateByChildShapeId(childShapeId: Int): BlockState? {
-        val blockPos = getContactBlockPosByChildShapeId(childShapeId) ?: return null
-        return localBlockStates[blockPos]
-    }
-
-    /**
-     * 根据世界碰撞点查询命中的方块坐标（装置本地坐标）
-     *
-     * 回退策略：
-     * - 先直接将世界点转换为 local 并取方块坐标；
-     * - 若未命中且存在法线，则沿法线方向回退微小距离后再次转换
-     */
-    fun getContactBlockPosByWorldPoint(worldPoint: Vec3, contactNormal: Vec3?): BlockPos? {
-        val contraptionEntity = entityRef?.get() ?: return null
-        val localPos = ContraptionCollider.worldToLocalPos(worldPoint, contraptionEntity)
-        val directBlockPos = BlockPos.containing(localPos.x, localPos.y, localPos.z)
-        if (localBlockStates.containsKey(directBlockPos)) {
-            return directBlockPos
-        }
-        val normal = contactNormal ?: return null
-        if (normal.lengthSqr() <= 1.0e-8) return null
-
-        // 使用接触法线回退，优先命中入射面的方块
-        val adjusted = worldPoint.subtract(normal.normalize().scale(CONTACT_BACKOFF))
-        val adjustedLocal = ContraptionCollider.worldToLocalPos(adjusted, contraptionEntity)
-        val fallbackBlockPos = BlockPos.containing(adjustedLocal.x, adjustedLocal.y, adjustedLocal.z)
-        return fallbackBlockPos.takeIf { localBlockStates.containsKey(it) }
-    }
-
-    /**
-     * 根据世界碰撞点查询命中的 BlockState
-     */
-    fun getContactBlockStateByWorldPoint(worldPoint: Vec3, contactNormal: Vec3?): BlockState? {
-        val blockPos = getContactBlockPosByWorldPoint(worldPoint, contactNormal) ?: return null
-        return localBlockStates[blockPos]
-    }
-
+    /** 物理线程按装置局部坐标查询已挂载的结构，未命中返回 null。 */
+    override fun stateAt(block: BlockPos): BlockState? = geometry?.states?.get(block)
 }

@@ -39,6 +39,11 @@ abstract class RigidBodyEntity(
 
     abstract override val body: PhysicsRigidBody
 
+    /** 主线程在采样窗口记录主刚体的移动地形接管状态，物理线程在摘除刚体时清空。 */
+    @Volatile
+    @get:JvmName("isMovingTerrainControlled")
+    internal var movingTerrainControlled = false
+
     override fun setPos(x: Double, y: Double, z: Double) {
         super.setPos(x, y, z)
         if (!updating) {

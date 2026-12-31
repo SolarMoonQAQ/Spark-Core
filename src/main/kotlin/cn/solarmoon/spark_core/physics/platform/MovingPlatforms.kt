@@ -1,0 +1,319 @@
+package cn.solarmoon.spark_core.physics.platform
+
+import cn.solarmoon.spark_core.SparkCore
+import cn.solarmoon.spark_core.api.physicsLevelOrNull
+import cn.solarmoon.spark_core.physics.body.owner
+import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import com.jme3.bullet.collision.PhysicsCollisionObject
+import net.minecraft.core.BlockPos
+import net.minecraft.core.SectionPos
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.Entity
+import net.minecraft.world.level.BlockGetter
+import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.chunk.LevelChunk
+import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
+import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.VoxelShape
+import java.util.UUID
+import java.util.function.Predicate
+
+/** 主线程借用的平台实例。区块读取器只允许访问属于该实例的已加载区块。 */
+internal class PlatformView(
+    val instance: Any,
+    val frame: PlatformFrame,
+    private val bounds: AABB,
+    val chunk: (x: Int, z: Int) -> LevelChunk?
+) {
+    /**
+     * 主线程在平台的存储空间遍历方块。相邻方块共用一次区块归属检查。
+     * @param level 平台所属维度
+     * @param from 世界起点，单位为格
+     * @param to 世界终点，单位为格
+     * @param ignore 返回 true 时继续检测
+     * @return 该平台的首个碰撞形状命中，未命中返回 null
+     */
+    fun clip(level: Level, from: Vec3, to: Vec3, ignore: Predicate<BlockState>): PlatformHit? {
+        val window = bounds.inflate(1.0)
+        val start = frame.toLocal(if (window.distanceToSqr(from) == 0.0) from else window.clip(from, to).orElse(null) ?: return null)
+        val end = frame.toLocal(if (window.distanceToSqr(to) == 0.0) to else window.clip(to, from).orElse(null) ?: return null)
+        var x = Int.MIN_VALUE
+        var z = Int.MIN_VALUE
+        var current: LevelChunk? = null
+        return BlockGetter.traverseBlocks<PlatformHit?, PlatformView>(start, end, this, { platform, pos ->
+            if (pos.x shr 4 != x || pos.z shr 4 != z) {
+                x = pos.x shr 4
+                z = pos.z shr 4
+                current = MovingPlatforms.guarded { platform.chunk(x, z) }
+            }
+            val state = current?.getBlockState(pos) ?: return@traverseBlocks null
+            if (state.isAir || ignore.test(state)) return@traverseBlocks null
+            val shape = try {
+                state.getCollisionShape(level, pos)
+            } catch (error: Exception) {
+                MovingPlatforms.warn("方块碰撞形状", "$state @ $pos", error)
+                return@traverseBlocks null
+            } catch (error: LinkageError) {
+                MovingPlatforms.warn("方块接口链接", "$state @ $pos", error)
+                return@traverseBlocks null
+            }
+            val hit = shape.clip(start, end, pos.immutable()) ?: return@traverseBlocks null
+            PlatformHit(frame, hit, state)
+        }, { null })
+    }
+}
+
+/** 主线程按装置本地坐标冻结方块和碰撞形状。位姿每刻更新，方块表仅在结构失效时重建。 */
+internal class ContraptionView(
+    val frame: PlatformFrame,
+    val bounds: AABB,
+    val states: Map<BlockPos, BlockState>,
+    val shapes: Map<BlockPos, VoxelShape>
+) {
+    /** 主线程在装置局部空间按射线顺序检查碰撞形状，跳过过滤器指定的方块，未命中返回 null。 */
+    fun clip(from: Vec3, to: Vec3, ignore: Predicate<BlockState>): PlatformHit? {
+        // 长射线只遍历装置附近的局部方格，保留一格余量供边界面求交。
+        val window = bounds.inflate(1.0)
+        val start = frame.toLocal(if (window.distanceToSqr(from) == 0.0) from else window.clip(from, to).orElse(null) ?: return null)
+        val end = frame.toLocal(if (window.distanceToSqr(to) == 0.0) to else window.clip(to, from).orElse(null) ?: return null)
+        return BlockGetter.traverseBlocks<PlatformHit?, ContraptionView>(start, end, this, { view, pos ->
+            val shape = view.shapes[pos] ?: return@traverseBlocks null
+            val state = view.states.getValue(pos)
+            if (ignore.test(state)) return@traverseBlocks null
+            val hit = shape.clip(start, end, pos.immutable()) ?: return@traverseBlocks null
+            PlatformHit(frame, hit, state)
+        }, { null })
+    }
+}
+
+/** 每个加载器仅在对应物理模组存在时构造其实现。 */
+internal interface PlatformSource {
+    /**
+     * 主线程按快照的稳定标识取得当前实例。
+     * @param level 需要查询的维度
+     * @param id 由本适配器生成的平台标识
+     * @return 已加载平台的视图，卸载或查无此标识时为 null
+     */
+    fun byId(level: Level, id: String): PlatformView?
+
+    /** 主线程按方块存储区块坐标查宿主，普通区块返回 null。 */
+    fun at(level: Level, x: Int, z: Int): PlatformView?
+
+    /** 主线程按世界包围盒（格）枚举已加载平台，未命中返回空集合。 */
+    fun intersecting(level: Level, bounds: AABB): Iterable<PlatformView>
+
+    /** 主线程判断区块是否为引擎保留的存储空间。 */
+    fun isStorage(level: Level, x: Int, z: Int): Boolean
+
+    /** 主线程确认世界水体在平台内是否受到遮挡。仅有明确的密封信息时返回 true。 */
+    fun sealed(level: Level, pos: BlockPos): Boolean
+
+    /** 服务端主线程注册该维度的反馈消费者，返回卸载时调用的解绑操作。 */
+    fun listen(level: ServerLevel, reactions: PlatformReactions): () -> Unit
+}
+
+/** 平台射线命中。[localHit] 的点、面和方块坐标都在平台局部空间，[location] 和 [normal] 在世界空间。 */
+class PlatformHit internal constructor(val frame: PlatformFrame, val localHit: BlockHitResult, val state: BlockState) {
+    /** 平台局部方块坐标，单位为格。 */
+    val localPos: BlockPos get() = localHit.blockPos
+    /** 区块平台的存储坐标。实体装置没有对应的世界方块，返回 null。 */
+    val storagePos: BlockPos? get() = if (frame.entityId == null) localPos else null
+    /** 用于射程、距离与特效的世界命中点，单位为格。 */
+    val location: Vec3 = frame.toWorld(localHit.location)
+    /** 指向平台外侧的世界单位法线，允许倾斜。 */
+    val normal: Vec3 = frame.toWorldDirection(Vec3.atLowerCornerOf(localHit.direction.normal))
+
+    /**
+     * 主线程在延迟处理命中前核实方块。核对实体装置快照或已加载区块的归属和方块状态。
+     * @param level 将要操作方块的维度
+     * @return 该方块当前的平台位姿，跨维度、宿主变化、区块卸载或状态变化时返回 null。
+     *         同状态方块重放及方块实体内部数据变化需要调用方自行区分。
+     */
+    fun resolve(level: Level): PlatformFrame? = frame.readBlock(level, localPos) { current, actual ->
+        current.takeIf { actual === state }
+    }
+}
+
+/** 主线程查询入口。查询与物理激活范围无关，未安装平台模组时可直接调用。 */
+object MovingPlatforms {
+    @Volatile
+    @get:JvmSynthetic
+    internal var source: PlatformSource? = null
+        private set
+
+    /** 由装置适配器在初始化时绑定。服务端与客户端的主线程各自只读写本维度的索引。 */
+    @Volatile
+    @get:JvmSynthetic
+    @set:JvmSynthetic
+    internal var contraptions: Map<Level, Map<UUID, ContraptionView>>? = null
+
+    /** 加载器主线程在通用初始化阶段绑定已安装的可选模组。 */
+    @JvmSynthetic
+    internal fun initialize() {
+        source = guarded { platformSource() }
+    }
+
+    /** 主线程隔离可选模组查询，接口链接故障与本次查询异常独立报告。 */
+    @JvmSynthetic
+    internal inline fun <T> guarded(action: () -> T): T? = try {
+        action()
+    } catch (error: LinkageError) {
+        warn("平台 API 链接", error.message, error)
+        null
+    } catch (error: Exception) {
+        warn("平台查询", error.message, error)
+        null
+    }
+
+    private val lastWarnings = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * 主线程或平台引擎线程按故障类别限频，每类每十秒至多一次。
+     * @param reason 固定的故障类别
+     * @param detail 本次失败的对象或原因
+     * @param error 外部调用抛出的异常，输入校验失败时为空
+     */
+    @JvmSynthetic
+    internal fun warn(reason: String, detail: String?, error: Throwable? = null) {
+        val now = System.nanoTime()
+        val last = lastWarnings.putIfAbsent(reason, now)
+        if (last != null && (now - last < 10_000_000_000L || !lastWarnings.replace(reason, last, now))) return
+        SparkCore.LOGGER.warn("VS $reason 失败，$detail", error)
+    }
+
+    /**
+     * 主线程识别外部引擎的存储区，未装载的保留区同样与普通地形隔离。
+     * @param level 方块所属维度
+     * @param x 区块 X 坐标
+     * @param z 区块 Z 坐标
+     * @return 属于存储区时为 true，未安装适配器时为 false
+     */
+    @JvmStatic
+    fun isStorage(level: Level, x: Int, z: Int): Boolean = guarded { source?.isStorage(level, x, z) } == true
+
+    /** 主线程检查可选平台适配是否已加载。 */
+    @JvmStatic
+    fun isAvailable(): Boolean = source != null || contraptions != null
+
+    /**
+     * 物理线程从接触事件的一侧直接取得移动接触面。普通地形和非平台实体返回 null。
+     * @param body 接触事件中的碰撞体
+     * @return 仅在物理线程使用的接触面，跨线程传递其 frame 快照
+     */
+    @JvmStatic
+    fun surfaceOf(body: PhysicsCollisionObject): PlatformSurface? = body.owner as? PlatformSurface
+
+    /**
+     * 服务端主线程通知平台刷新方块及邻接形状。完整方块之间的材质变化也需要刷新存储快照。
+     * @param level 方块所在的服务端维度
+     * @param pos 方块存储坐标，单位为格
+     */
+    @JvmStatic
+    fun invalidate(level: ServerLevel, pos: BlockPos) {
+        if (source == null) return
+        level.physicsLevelOrNull?.platformTerrain?.invalidate(SectionPos.of(pos))
+    }
+
+    /**
+     * 物理线程查询最近完成的子步中竖向冲量最大的移动支撑面，可用于计算轮速与地速。
+     * @param physics 刚体所在的物理世界
+     * @param body 被支撑的动态刚体
+     * @return 支撑面快照，离地、仅触碰侧壁或没有平台时返回 null
+     */
+    @JvmStatic
+    fun support(physics: PhysicsLevel, body: PhysicsCollisionObject): PlatformFrame? =
+        physics.platformContacts?.support(body)
+
+    /**
+     * 主线程按装置实体取当前快照，无需引用装置模组类型。
+     * @param entity 当前维度中的实体
+     * @return 已加载装置的逻辑位姿，普通实体、结构失效待采样或实体离场时返回 null
+     */
+    @JvmStatic
+    fun frameOf(entity: Entity): PlatformFrame? =
+        if (entity.isRemoved) null else contraptions?.get(entity.level())?.get(entity.uuid)?.frame
+
+    /**
+     * 主线程按方块存储位置查找区块平台。
+     * @param level 所属维度
+     * @param anchor 存储空间锚点，单位为格
+     * @return 已加载刚性平台的快照，普通世界位置或无效姿态返回 null
+     */
+    @JvmStatic
+    fun frameAt(level: Level, anchor: BlockPos): PlatformFrame? =
+        guarded { source?.at(level, anchor.x shr 4, anchor.z shr 4)?.frame }
+
+    /**
+     * 主线程将存储空间的位置映射到世界。
+     * @param level 所属维度
+     * @param point 方块存储空间的位置，单位为格
+     * @return 无平台宿主时返回输入点
+     */
+    @JvmStatic
+    fun toWorld(level: Level, point: Vec3): Vec3 =
+        frameAt(level, BlockPos.containing(point))?.toWorld(point) ?: point
+
+    /**
+     * 主线程枚举区域内的平台，供爆炸、范围搜索等逻辑逐个平台逆变换查询。
+     * @param level 所属维度
+     * @param bounds 世界包围盒，单位为格
+     * @return 与世界查询区域相交的刚性平台快照，未命中返回空列表
+     */
+    @JvmStatic
+    fun intersecting(level: Level, bounds: AABB): List<PlatformFrame> = buildList {
+        guarded { source?.intersecting(level, bounds) }?.mapTo(this) { it.frame }
+        contraptions?.get(level)?.values?.forEach { if (it.bounds.intersects(bounds)) add(it.frame) }
+    }
+
+    /**
+     * 主线程对平台方块的真实碰撞形状做线段检测。调用者可按世界距离与原版地形结果取近。
+     * @param level 所属维度
+     * @param from 世界起点，单位为格
+     * @param to 世界终点，单位为格
+     * @param ignore 返回 true 的方块跳过并继续检测
+     * @return 最近的平台命中，未命中、非有限或零长度线段返回 null
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun clip(level: Level, from: Vec3, to: Vec3, ignore: Predicate<BlockState> = Predicate { false }): PlatformHit? {
+        if (!isAvailable()) return null
+        val length2 = from.distanceToSqr(to)
+        if (!length2.isFinite() || length2 == 0.0) return null
+        val bounds = AABB(from, to).inflate(1e-6)
+        var nearest: PlatformHit? = null
+        var distance = Double.POSITIVE_INFINITY
+        /** 主线程用世界距离比较不同局部空间的命中。 */
+        fun consider(hit: PlatformHit?) {
+            if (hit == null) return
+            val d = hit.location.distanceToSqr(from)
+            if (d < distance) {
+                distance = d
+                nearest = hit
+            }
+        }
+        guarded { source?.intersecting(level, bounds) }?.forEach { consider(it.clip(level, from, to, ignore)) }
+        contraptions?.get(level)?.values?.forEach {
+            if (it.bounds.intersects(bounds)) consider(it.clip(from, to, ignore))
+        }
+        return nearest
+    }
+
+    /**
+     * 主线程检查已有世界射线结果前是否有更近的平台。普通方块、实体和 MISS 都可作为终点。
+     * @param level 射线所在维度
+     * @param from 世界起点，单位为格
+     * @param limit 已按下游规则筛选的世界命中，MISS 的位置应是原线段终点
+     * @param ignore 返回 true 时跳过该平台方块
+     * @return 更近的平台命中。没有平台、被遮挡或距离相同时返回 null，调用方沿用 limit
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun clipBefore(level: Level, from: Vec3, limit: HitResult, ignore: Predicate<BlockState> = Predicate { false }): PlatformHit? {
+        val hit = clip(level, from, limit.location, ignore) ?: return null
+        // 船厂坐标可达数千万格，往返变换的浮点误差不能让共面命中抢占已有结果。
+        return hit.takeIf { limit.type == HitResult.Type.MISS || from.distanceTo(it.location) + 1e-7 < from.distanceTo(limit.location) }
+    }
+}

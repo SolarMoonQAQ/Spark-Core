@@ -21,7 +21,24 @@ java {
     }
 }
 
-val gameTestRunDir = layout.buildDirectory.dir("gametest-run")
+// 独立 GameTest 源集与主模组共用开发运行环境，发布物仅打包 main。
+val platformMode = providers.gradleProperty("platformTest").orNull
+require(platformMode == null || platformMode in setOf("vs", "create", "none", "vs-create"))
+val testShips = platformMode?.contains("vs") == true
+val testCreate = platformMode?.contains("create") == true
+val platformBinary = "curse.maven:valkyrien-skies-258371:7906689"
+val platformTests = sourceSets.create("platformTest") {
+    java.setSrcDirs(buildList<String> {
+        if (testShips) add("src/platformTest/java")
+        if (testCreate) add("src/createTest/java")
+    })
+    compileClasspath += sourceSets.main.get().compileClasspath
+    runtimeClasspath += sourceSets.main.get().runtimeClasspath
+}
+kotlin.target.compilations.getByName("platformTest").associateWith(kotlin.target.compilations.getByName("main"))
+val gameTestRunDir = layout.buildDirectory.dir(if (platformMode == null) "gametest-run" else "platform-runs/$platformMode")
+
+
 
 legacyForge {
     version = "${project.property("minecraft_version")}-${project.property("forge_version")}"
@@ -36,6 +53,7 @@ legacyForge {
     mods {
         create(project.property("mod_id") as String) {
             sourceSet(sourceSets.main.get())
+            sourceSet(platformTests)
         }
     }
 
@@ -54,6 +72,7 @@ legacyForge {
         }
         create("gameTestServer") {
             type = "gameTestServer"
+            if (platformMode == "none") systemProperty("spark_core.testNoPlatforms", "true")
             systemProperty("forge.enabledGameTestNamespaces", project.property("mod_id").toString())
         }
     }
@@ -224,6 +243,10 @@ mixin {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository { maven { url = uri("https://maven.valkyrienskies.org") } }
+        filter { includeGroup("org.valkyrienskies.core") }
+    }
     mavenLocal()
     mavenCentral()
     maven {
@@ -261,7 +284,13 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.8.0")
     modImplementation("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
     jarJar("io.github.sweetzonzi:voxel_carve-1.20.1-forge:${project.property("voxel_carve_version")}")
-    modCompileOnly("curse.maven:create-328085:7178761")
+    val createBinary = "curse.maven:create-328085:7178761"
+    modCompileOnly(createBinary)
+    if (testCreate) modRuntimeOnly(createBinary)
+    modCompileOnly(platformBinary) { isTransitive = false }
+    if (testShips) modRuntimeOnly(platformBinary) { isTransitive = false }
+    compileOnly("org.joml:joml-primitives:1.10.0")
+    compileOnly("org.valkyrienskies.core:api:1.1.0+cf208d8b56") { isTransitive = false }
     modCompileOnly("net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91") {
         isTransitive = false
     }
@@ -398,4 +427,45 @@ publishing {
 // 显式关闭 .module 生成，确保消费方只读取干净的 POM（不携带第三方仓库依赖清单）。
 tasks.withType<GenerateModuleMetadata>().configureEach {
     enabled = false
+}
+
+// 测试存档仅位于本项目的平台运行目录。不同测试不得继承上次装配的船体。
+val cleanPlatformWorld = tasks.register<Delete>("cleanPlatformWorld") {
+    if (platformMode != null) {
+        val root = project.file("build/platform-runs").canonicalFile
+        val world = gameTestRunDir.get().asFile.resolve("world").canonicalFile
+        require(world.parentFile.parentFile == root && world.name == "world")
+        delete(world)
+    }
+}
+tasks.named("runGameTestServer") {
+    finalizedBy(cleanPlatformWorld)
+    dependsOn(platformTests.classesTaskName)
+    if (platformMode != null) {
+        val dir = gameTestRunDir.get().asFile
+        val vsTest = testShips
+        val feedback = providers.gradleProperty("platformFeedback").orElse("true").get().toBooleanStrict()
+        doFirst {
+            val world = dir.resolve("world").canonicalFile
+            require(world.parentFile == dir.canonicalFile && world.name == "world")
+            if (world.exists()) check(world.deleteRecursively())
+            if (vsTest) {
+                // 动态对照需要从第一刻开始自由运动，VS 每个游戏刻执行三个物理步。
+                val vsConfig = world.resolve("serverconfig/valkyrienskies/vs-core-server.toml")
+                vsConfig.parentFile.mkdirs()
+                vsConfig.writeText("""
+                    ["Connectivity Settings (Experimental)"]
+                    enableConnectivity = true
+                    ["Krunch Konfig"]
+                    shipLoadFreezeSeconds = 0.0
+                    ["Physics Thread Settings"]
+                    synchronizePhysics = false
+                    physicsTicksPerGameTick = 3
+                """.trimIndent())
+            }
+            val config = dir.resolve("config/spark_core-common.toml")
+            config.parentFile.mkdirs()
+            config.writeText("blockingGameTestPhysics=true\nmovingTerrain=true\nplatformFeedback=$feedback\n")
+        }
+    }
 }

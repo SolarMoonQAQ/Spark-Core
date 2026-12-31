@@ -15,6 +15,7 @@ import cn.solarmoon.spark_core.util.sound.WaveGenerators
 import cn.solarmoon.spark_core.util.toDoubleArray
 import cn.solarmoon.spark_core.util.toSoundData
 import cn.solarmoon.spark_core.visual_effect.camera_shake.CameraShakePayload
+import com.google.gson.JsonParser
 import com.mojang.serialization.JsonOps
 import io.netty.buffer.Unpooled
 import net.minecraft.SharedConstants
@@ -164,5 +165,18 @@ class PortedModulesRoundTripTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `mixin config declares refmap for Forge 1_20_1 SRG runtime`() {
+        val stream = checkNotNull(javaClass.classLoader.getResourceAsStream("spark_core.mixins.json")) {
+            "Missing spark_core.mixins.json resource"
+        }
+        val config = stream.bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
+        assertEquals(
+            "spark_core.refmap.json",
+            config.get("refmap")?.asString,
+            "Forge 1.20.1 production runs in SRG naming domain and requires refmap in spark_core.mixins.json"
+        )
     }
 }

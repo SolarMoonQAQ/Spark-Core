@@ -9,6 +9,13 @@ interface PhysicsHost {
 
     val allPhysicsBodies: MutableMap<String, PhysicsCollisionObject>
 
+    /**
+     * 主线程采样和物理线程碰撞配对共用的区块平台过滤条件。实现应只读且不访问世界。
+     * @param body 当前宿主的动态刚体，已经通过地形掩码与接触响应检查
+     * @return true 允许 Spark 的区块平台参与求解。自行提供同类碰撞代理的宿主返回 false
+     */
+    fun acceptsMovingTerrain(body: PhysicsCollisionObject): Boolean = true
+
     fun getPhysicsBody(name: String): PhysicsCollisionObject? {
         return allPhysicsBodies[name]
     }

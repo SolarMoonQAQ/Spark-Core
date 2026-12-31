@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.physics.body.CollisionFuncApplier
 import cn.solarmoon.spark_core.physics.level.ClientPhysicsLevelApplier
 import cn.solarmoon.spark_core.physics.level.PhysicsLevelApplier
 import cn.solarmoon.spark_core.physics.network.PhysicsNetwork
+import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
 import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsDataMaps
 import cn.solarmoon.spark_core.physics.terrain.FluidPhysicsDataMaps
 import cn.solarmoon.spark_core.physics.terrain.voxel.PhysicsTerrainVoxels
@@ -46,7 +47,10 @@ class SparkCore {
         NativeLoader.load(MOD_ID)
         PhysicsNetwork.register()
         SparkSounds.register(MOD_BUS)
-        MOD_BUS.addListener<FMLCommonSetupEvent> { CreateCompat.init() }
+        MOD_BUS.addListener<FMLCommonSetupEvent> { event ->
+            CreateCompat.init()
+            event.enqueueWork { MovingPlatforms.initialize() }
+        }
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SparkCoreConfig.SPEC)
 
         PhysicsTerrainVoxels.registerVoxelDamageListener()

@@ -24,6 +24,9 @@ public class MixinConfig implements IMixinConfigPlugin {
         if (mixinClassName.contains(".compat.create.")) {
             return hasClass("com.simibubi.create.content.contraptions.Contraption");
         }
+        if (mixinClassName.contains(".compat.vs.")) {
+            return hasClass("org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider");
+        }
         return true;
     }
 
