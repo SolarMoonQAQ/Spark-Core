@@ -1,11 +1,15 @@
 package cn.solarmoon.spark_core.physics.level
 
+import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
+import cn.solarmoon.spark_core.physics.platform.PlatformContacts
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.event.NeedsCollisionEvent
 import cn.solarmoon.spark_core.event.PhysicsContactEvent
 import cn.solarmoon.spark_core.physics.body.ManifoldPoint
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent
 import cn.solarmoon.spark_core.physics.body.owner
+import cn.solarmoon.spark_core.physics.platform.PlatformSection
+import cn.solarmoon.spark_core.physics.platform.PlatformTerrain
 import cn.solarmoon.spark_core.util.triggerEvent
 import com.jme3.bullet.CollisionConfiguration
 import com.jme3.bullet.PhysicsSpace
@@ -13,6 +17,7 @@ import com.jme3.bullet.SolverMode
 import com.jme3.bullet.collision.ManifoldPoints
 import com.jme3.bullet.collision.PersistentManifolds
 import com.jme3.bullet.collision.PhysicsCollisionObject
+import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import com.jme3.bullet.util.NativeLibrary
 import com.jme3.math.Vector3f
@@ -56,13 +61,18 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
     }
 
     /**
-     * @return 在碰撞预检测时是否能够继续执行后续真实碰撞及检测
+     * 物理线程按动态刚体的地形掩码过滤平台接触。
+     * @param pcoA 碰撞对的 A 侧
+     * @param pcoB 碰撞对的 B 侧
+     * @return 通过预检测和下游事件过滤时为 true
      */
     override fun needsCollision(pcoA: PhysicsCollisionObject, pcoB: PhysicsCollisionObject): Boolean {
         if (pcoA.isStatic && pcoB.isStatic) return false
-        var r = true
-        if ((pcoA.owner != null && pcoB.owner != null && pcoA.owner == pcoB.owner && pcoA.collideWithOwnerGroups and pcoB.collideWithOwnerGroups == 0)) r =
-            false
+        val ownerA = pcoA.owner
+        val ownerB = pcoB.owner
+        if (ownerA is PlatformSection && !PlatformTerrain.accepts(pcoB)) return false
+        if (ownerB is PlatformSection && !PlatformTerrain.accepts(pcoA)) return false
+        val r = ownerA == null || ownerA != ownerB || pcoA.collideWithOwnerGroups and pcoB.collideWithOwnerGroups != 0
         return NeoForge.EVENT_BUS.post(NeedsCollisionEvent(pcoA, pcoB, r)).shouldCollide
     }
 
@@ -155,15 +165,35 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
         removeCollisionObject(body)
     }
 
+    /**
+     * 物理线程在预步刷新装置的 Bullet 碰撞代理，清空按子形状编号缓存的碰撞对。
+     * Spark 的宿主、接触面、快照登记和入场事件只参与刚体生命周期。
+     * @param body 已挂入本空间的无约束运动学装置
+     * @param shape 非空的装置复合形状
+     */
+    internal fun replaceContraptionShape(body: PhysicsRigidBody, shape: CompoundCollisionShape) {
+        MovingPlatforms.surfaceOf(body)?.let { level.platformContacts?.wakeSupported(it) }
+        super.removeCollisionObject(body)
+        body.collisionShape = shape
+        super.addCollisionObject(body)
+    }
+
+    /** 物理线程挂入碰撞体并登记其移动接触面。 */
     override fun addCollisionObject(pco: PhysicsCollisionObject) {
         super.addCollisionObject(pco)
+        MovingPlatforms.surfaceOf(pco)?.let { surface ->
+            val contacts = level.platformContacts ?: PlatformContacts().also { level.platformContacts = it }
+            contacts.attach(pco, surface)
+        }
         if (pco is PhysicsRigidBody)
             worldSnapshot.markAdd(pco) // 通知 snapshot
         pco.triggerEvent(PhysicsBodyEvent.AddToWorld())
     }
 
+    /** 物理线程摘除碰撞体并唤醒由该接触面支撑的物体。 */
     override fun removeCollisionObject(pco: PhysicsCollisionObject) {
         super.removeCollisionObject(pco)
+        if (level.platformContacts?.detach(pco) == true) level.platformContacts = null
         if (pco is PhysicsRigidBody)
             worldSnapshot.markRemove(pco) // 通知 snapshot
     }

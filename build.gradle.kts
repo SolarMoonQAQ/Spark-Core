@@ -39,6 +39,23 @@ java {
     }
 }
 
+// 独立 GameTest 源集与主模组共用开发运行环境，发布物仅打包 main。
+val platformMode = providers.gradleProperty("platformTest").orNull
+require(platformMode == null || platformMode in setOf("sable", "sable-only", "create", "none"))
+val testShips = platformMode?.contains("sable") == true
+val testCreate = platformMode == "create" || platformMode == "sable"
+val platformBinary = "curse.maven:sable-1312371:8007005"
+val platformTests = sourceSets.create("platformTest") {
+    java.setSrcDirs(buildList<String> {
+        if (testShips) add("src/platformTest/java")
+        if (testCreate) add("src/createTest/java")
+    })
+    compileClasspath += sourceSets.main.get().compileClasspath
+    runtimeClasspath += sourceSets.main.get().runtimeClasspath
+}
+kotlin.target.compilations.getByName("platformTest").associateWith(kotlin.target.compilations.getByName("main"))
+val gameTestRunDir = layout.buildDirectory.dir(if (platformMode == null) "gametest-run" else "platform-runs/$platformMode")
+
 neoForge {
     version = project.property("neo_version") as String
 
@@ -57,7 +74,7 @@ neoForge {
     runs {
         create("client") {
             client()
-            gameDirectory = project.file("run-client")
+            gameDirectory = project.file(if (platformMode == null) "run-client" else "build/platform-runs/$platformMode/client")
         }
 
         create("server") {
@@ -71,6 +88,8 @@ neoForge {
         // 场地模板在 src/main/resources/data/spark_core/structure/。运行：gradlew runGameTestServer。
         create("gameTestServer") {
             type = "gameTestServer"
+            if (platformMode == "none") systemProperty("spark_core.testNoPlatforms", "true")
+            if (platformMode != null) gameDirectory = gameTestRunDir.get().asFile
             systemProperty("neoforge.enabledGameTestNamespaces", mod_id)
         }
 
@@ -92,6 +111,7 @@ neoForge {
 
     val sparkCoreMod = mods.create(project.property("mod_id") as String) {
         sourceSet(sourceSets.main.get())
+        sourceSet(platformTests)
     }
 
     unitTest {
@@ -372,6 +392,9 @@ dependencies {
     implementation("dev.kosmx.player-anim:player-animation-lib-forge:${property("player_animator_version")}")
     // 机械动力
     implementation("com.simibubi.create:create-${property("minecraft_version")}:${property("create_version")}:slim") { isTransitive = false }
+    compileOnly(platformBinary) { isTransitive = false }
+    if (testShips) runtimeOnly(platformBinary) { isTransitive = false }
+    compileOnly("dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0") { isTransitive = false }
     implementation("net.createmod.ponder:ponder-neoforge:${property("ponder_version")}+mc${property("minecraft_version")}")
     implementation("dev.engine-room.flywheel:flywheel-neoforge-api-${property("minecraft_version")}:${property("flywheel_version")}")
     runtimeOnly("dev.engine-room.flywheel:flywheel-neoforge-${property("minecraft_version")}:${property("flywheel_version")}")
@@ -406,6 +429,10 @@ dependencies {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository { maven { url = uri("https://maven.ryanhcode.dev/releases") } }
+        filter { includeGroup("dev.ryanhcode.sable-companion") }
+    }
     mavenLocal()
     mavenCentral()
 
@@ -541,4 +568,37 @@ publishing {
 // 让消费方只看到上面那份已清空 dependencies 的 POM。
 tasks.withType<GenerateModuleMetadata>().configureEach {
     enabled = false
+}
+
+// sable 模式覆盖双模组联动，单模组和空环境用于核对可选依赖隔离。
+if (platformMode == "sable-only" || platformMode == "none") {
+    configurations.runtimeClasspath { exclude(group = "com.simibubi.create") }
+    configurations.testRuntimeClasspath { exclude(group = "com.simibubi.create") }
+    configurations[platformTests.runtimeClasspathConfigurationName].exclude(group = "com.simibubi.create")
+}
+
+// 测试存档仅位于本项目的平台运行目录。不同测试不得继承上次装配的船体。
+val cleanPlatformWorld = tasks.register<Delete>("cleanPlatformWorld") {
+    if (platformMode != null) {
+        val root = project.file("build/platform-runs").canonicalFile
+        val world = gameTestRunDir.get().asFile.resolve("world").canonicalFile
+        require(world.parentFile.parentFile == root && world.name == "world")
+        delete(world)
+    }
+}
+tasks.named("runGameTestServer") {
+    finalizedBy(cleanPlatformWorld)
+    dependsOn(platformTests.classesTaskName)
+    if (platformMode != null) {
+        val dir = gameTestRunDir.get().asFile
+        val feedback = providers.gradleProperty("platformFeedback").orElse("true").get().toBooleanStrict()
+        doFirst {
+            val world = dir.resolve("world").canonicalFile
+            require(world.parentFile == dir.canonicalFile && world.name == "world")
+            if (world.exists()) check(world.deleteRecursively())
+            val config = dir.resolve("config/spark_core-common.toml")
+            config.parentFile.mkdirs()
+            config.writeText("blockingGameTestPhysics=true\nmovingTerrain=true\nplatformFeedback=$feedback\n")
+        }
+    }
 }

@@ -1,85 +1,53 @@
 package cn.solarmoon.spark_core.compat.create
 
-import com.jme3.bullet.collision.shapes.BoxCollisionShape
+import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
-import com.jme3.math.Quaternion
-import com.jme3.math.Transform
-import com.jme3.math.Vector3f
 import com.simibubi.create.content.contraptions.Contraption
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.state.BlockState
-import net.minecraft.world.phys.shapes.CollisionContext
+import net.minecraft.world.phys.shapes.VoxelShape
 
-/**
- * Create 装置碰撞形状构建器（体素形状优先）。
- *
- * 构建流程：
- * 1) 遍历 contraption 的本地方块；
- * 2) 读取每个方块在 ContraptionWorld 中的 collision shape；
- * 3) 将每个体素 box 转为 Bullet 的 BoxCollisionShape 子形状；
- * 4) 同步建立“子形状索引 -> 本地方块坐标”映射。
- */
-object CreateContraptionShapeBuilder {
+/** 装置结构快照。主线程一次求出依赖邻块的形状，射线与物理碰撞共享同一组方块。 */
+internal class CreateContraptionShapeBuilder(contraption: Contraption) {
+    val states: Map<BlockPos, BlockState>
+    val shapes: Map<BlockPos, VoxelShape>
 
-    /**
-     * 构建结果。
-     *
-     * @property shape 最终复合碰撞形状
-     * @property childShapeToLocalBlock 子形状索引到本地方块坐标映射
-     * @property localBlockStates 本地方块坐标到 BlockState 映射
-     */
-    data class BuildResult(
-        val shape: CompoundCollisionShape,
-        val childShapeToLocalBlock: Map<Int, BlockPos>,
-        val localBlockStates: Map<BlockPos, BlockState>
-    )
+    init {
+        val world = contraption.contraptionWorld
+        val blocks = HashMap<BlockPos, BlockState>()
+        val colliders = HashMap<BlockPos, VoxelShape>()
+        for ((pos, info) in contraption.blocks) {
+            val state = info.state()
+            if (state.isAir) continue
+            blocks[pos] = state
+            val shape = state.getCollisionShape(world, pos)
+            if (!shape.isEmpty) colliders[pos] = shape
+        }
+        states = blocks
+        shapes = colliders
+    }
 
     /**
-     * 根据 Contraption 当前方块结构构建碰撞体。
-     *
-     * 线程语义：
-     * - 建议在物理线程调用；
-     * - 该方法为纯计算逻辑，不向世界提交任何副作用操作。
+     * 物理线程按局部零号方块的中心构造碰撞体，子盒复用当前维度的形状池。
+     * @param manager 当前维度的碰撞形状管理器
+     * @param children 按子形状顺序输出对应的局部方块坐标
+     * @return 当前结构的复合形状，调用方仅挂载非空结构
      */
-    fun build(contraption: Contraption): BuildResult {
-        val shape = CompoundCollisionShape()
-        val childShapeToLocalBlock = LinkedHashMap<Int, BlockPos>()
-        val localBlockStates = LinkedHashMap<BlockPos, BlockState>()
-        val collisionContext = CollisionContext.empty()
-        var childShapeIndex = 0
-
-        // 通过 contraption world 获取碰撞体积，与 Create 原生碰撞判定保持一致。
-        val contraptionWorld = contraption.contraptionWorld
-        val blockMap = contraption.blocks
-
-        for ((localPos, structureInfo) in blockMap) {
-            val blockState = structureInfo.state()
-            localBlockStates[localPos] = blockState
-
-            val voxelShape = blockState.getCollisionShape(contraptionWorld, localPos, collisionContext)
-            if (voxelShape.isEmpty) continue
-
-            // 逐个体素盒写入复合形状，并记录子形状索引到方块坐标映射。
-            voxelShape.forAllBoxes { minX, minY, minZ, maxX, maxY, maxZ ->
-                val extentX = ((maxX - minX) * 0.5).toFloat()
-                val extentY = ((maxY - minY) * 0.5).toFloat()
-                val extentZ = ((maxZ - minZ) * 0.5).toFloat()
-                if (extentX <= 0f || extentY <= 0f || extentZ <= 0f) return@forAllBoxes
-
-                // 与 Create 变换公式保持一致：
-                // world = rotate(local - 0.5) + 0.5 + anchor
-                // 因此子形状局部中心需要先减去 0.5，刚体原点再放到 anchor + 0.5。
-                val centerX = (localPos.x + (minX + maxX) * 0.5 - 0.5).toFloat()
-                val centerY = (localPos.y + (minY + maxY) * 0.5 - 0.5).toFloat()
-                val centerZ = (localPos.z + (minZ + maxZ) * 0.5 - 0.5).toFloat()
-
-                val childShape = BoxCollisionShape(Vector3f(extentX, extentY, extentZ))
-                shape.addChildShape(childShape, Transform(Vector3f(centerX, centerY, centerZ), Quaternion.IDENTITY))
-                childShapeToLocalBlock[childShapeIndex] = localPos
-                childShapeIndex++
+    fun build(manager: BlockShapeManager, children: MutableList<BlockPos>): CompoundCollisionShape {
+        val result = CompoundCollisionShape(shapes.size)
+        for ((pos, shape) in shapes) {
+            shape.forAllBoxes { x0, y0, z0, x1, y1, z1 ->
+                if (x1 <= x0 || y1 <= y0 || z1 <= z0) return@forAllBoxes
+                val box = manager.getOrCreateBoxShape(
+                    ((x1 - x0) / 2).toFloat(), ((y1 - y0) / 2).toFloat(), ((z1 - z0) / 2).toFloat()
+                )
+                result.addChildShape(box,
+                    (pos.x + (x0 + x1) / 2 - 0.5).toFloat(),
+                    (pos.y + (y0 + y1) / 2 - 0.5).toFloat(),
+                    (pos.z + (z0 + z1) / 2 - 0.5).toFloat())
+                children.add(pos)
             }
         }
-
-        return BuildResult(shape, childShapeToLocalBlock, localBlockStates)
+        return result
     }
 }

@@ -1,6 +1,7 @@
 package cn.solarmoon.spark_core.physics.terrain
 
 import cn.solarmoon.spark_core.SparkCore
+import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
@@ -518,6 +519,7 @@ class PhysicsChunkManager(
      * 除了存入 mcLoadedChunks，还计算并写入区块高程索引。
      */
     fun onChunkLoaded(chunkPos: ChunkPos, chunk: LevelChunk) {
+        if (isStorage(chunkPos.x, chunkPos.z)) return
         if (chunkPos in mcLoadedChunks) return
         mcLoadedChunks[chunkPos] = chunk
         // 计算并写入区块实体方块高程索引
@@ -531,6 +533,7 @@ class PhysicsChunkManager(
      * 区块卸载后内存索引仍然保留，供物理线程查询未加载区块的地形信息（空间换时间）。
      */
     fun onChunkUnloaded(chunkPos: ChunkPos) {
+        if (isStorage(chunkPos.x, chunkPos.z)) return
         mcLoadedChunks.remove(chunkPos)
         unloadPhysicsChunk(chunkPos)
     }
@@ -545,6 +548,7 @@ class PhysicsChunkManager(
         blockPositions.forEach { blockPos ->
             val sectionPos = SectionPos.of(blockPos)
             dirtySections.add(sectionPos)
+            if (isStorage(sectionPos.x(), sectionPos.z())) return@forEach
             // 记录该 chunk 中受影响的 sectionY
             val chunkPos = ChunkPos(blockPos)
             chunkAffectedSections.getOrPut(chunkPos) { mutableSetOf() }.add(sectionPos.y())
@@ -590,6 +594,7 @@ class PhysicsChunkManager(
             SparkAttachments.CHUNK_SOLID_INTERVALS
         )
         if (data.isNotEmpty()) {
+            data.keys.removeIf { isStorage(ChunkPos.getX(it), ChunkPos.getZ(it)) }
             chunkHeightIndex.loadFromPersistentMap(data)
         }
     }
@@ -840,8 +845,13 @@ class PhysicsChunkManager(
     fun updateDirtySections() {
         if (dirtySections.isEmpty()) return
 
-        val sectionsToUpdate = dirtySections.toSet()
+        val sectionsToUpdate = dirtySections.toMutableSet()
         dirtySections.clear()
+        sectionsToUpdate.removeIf { pos ->
+            if (!isStorage(pos.x(), pos.z())) return@removeIf false
+            physicsLevel.platformTerrain?.invalidate(pos)
+            true
+        }
 
         // 直接发送原始的脏section列表，不等待异步构建完成
         if (!physicsLevel.mcLevel.isClientSide && sectionsToUpdate.isNotEmpty()) {
@@ -878,11 +888,19 @@ class PhysicsChunkManager(
         val it = pendingVoxelDamageSyncSections.iterator()
         while (it.hasNext()) {
             val secPos = SectionPos.of(it.nextLong())
+            if (isStorage(secPos.x(), secPos.z())) {
+                physicsLevel.platformTerrain?.invalidate(secPos)
+                continue
+            }
             val physicsSection = getSectionByCoords(secPos.x(), secPos.z(), secPos.y()) ?: continue
             physicsSection.replaceSyncedMainHoles(VoxelCarveCollector.copySectionHoleMasks(serverLevel, secPos))
         }
         pendingVoxelDamageSyncSections.clear()
     }
+
+    /** 主线程在普通地形采样、索引与广播前排除子世界地块，坐标以区块为单位。 */
+    private fun isStorage(x: Int, z: Int): Boolean =
+        MovingPlatforms.isStorage(physicsLevel.mcLevel, x, z)
 
     fun loaded(pos: ChunkPos): Boolean {
         return loadedChunks.containsKey(pos)

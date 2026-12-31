@@ -1,14 +1,13 @@
 package cn.solarmoon.spark_core.compat.create
 
 import cn.solarmoon.spark_core.util.toRadians
-import com.simibubi.create.content.contraptions.Contraption
 import net.minecraft.world.phys.Vec3
 import org.joml.Quaternionf
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
 /**
- * 跨线程传输的同步快照（不可变，用于 @Volatile 原子发布）
+ * 主线程采样的装置姿态与速度，发布后供物理线程只读。
  *
  * @property position 权威位置（世界坐标）
  * @property xRot 绕X轴旋转（度，pitch）
@@ -42,14 +41,7 @@ data class ContraptionSyncSnapshot(
     )
 )
 
-/**
- * Create 装置物理同步状态缓存。
- *
- * 作用：
- * 1) 缓存"碰撞形状是否需要重建"的脏标记；
- * 2) 缓存最近一次参与同步的装置引用与位姿；
- * 3) 提供跨线程速度外推所需的同步快照。
- */
+/** 主线程记录相邻游戏刻的位姿，计算物理子步外推所需的速度。 */
 class CreateContraptionSyncState {
 
     companion object {
@@ -114,25 +106,11 @@ class CreateContraptionSyncState {
     }
 
     /**
-     * 最近一次参与同步的装置对象引用。
-     *
-     * 当该引用发生变化时，说明实体绑定的装置发生切换，
-     * 需要在下一次物理同步中重建碰撞形状与索引映射。
-     */
-    private var lastContraption: Contraption? = null
-
-    /**
      * 是否已经记录过首帧位姿；首帧只建立基准并发布零速度快照，避免从 (0,0,0) 算出巨幅速度尖峰。
      */
-    private var initialized: Boolean = false
-
-    /**
-     * 碰撞形状脏标记。
-     *
-     * `true` 表示需要在物理线程中进行一次形状重建。
-     */
-    @Volatile
-    private var shapeDirty: Boolean = true
+    private var lastTick = Long.MIN_VALUE
+    private var baseline: ContraptionSyncSnapshot? = null
+    private var elapsed = 0.0
 
     /**
      * 最近一次同步时记录的位置（世界坐标）。
@@ -156,57 +134,18 @@ class CreateContraptionSyncState {
     var lastSecondYRotation: Float = 0f
         private set
 
-    private var lastRotation: Quaternionf = Quaternionf()
-
     /**
-     * 上次同步的时间戳（System.nanoTime），用于计算实际时间间隔。
+     * 上次采样的单调时钟读数（纳秒）。运动差分使用固定的游戏刻时长。
      */
     var lastSyncNanoTime: Long = System.nanoTime()
         private set
 
-    /**
-     * 当前发布的同步快照。
-     *
-     * 由主线程 onSyncTick 写入，物理线程 onPhysicsTick 读取。
-     * 使用 @Volatile 保证可见性，利用不可变 data class 保证原子性。
-     */
-    @Volatile
+    /** 主线程记录最新样本，装置创建或重置后首次采样前为 null。 */
     var latestSnapshot: ContraptionSyncSnapshot? = null
+        private set
 
     /**
-     * 绑定当前装置引用。
-     *
-     * @return 当装置引用发生变化时返回 `true`，并自动标记形状脏。
-     */
-    fun bindContraption(contraption: Contraption): Boolean {
-        if (lastContraption !== contraption) {
-            lastContraption = contraption
-            shapeDirty = true
-            return true
-        }
-        return false
-    }
-
-    /**
-     * 将碰撞形状标记为"待重建"。
-     */
-    fun markShapeDirty() {
-        shapeDirty = true
-    }
-
-    /**
-     * 读取并清除脏标记。
-     *
-     * @return 若本次需要执行重建则返回 `true`。
-     */
-    fun consumeShapeDirty(): Boolean {
-        if (!shapeDirty) return false
-        shapeDirty = false
-        return true
-    }
-
-    /**
-     * 更新最近一次同步位姿缓存。
+     * 主线程更新最近一次同步位姿缓存。
      *
      * 同时基于位姿变化计算速度，并发布 [latestSnapshot]。
      *
@@ -215,13 +154,15 @@ class CreateContraptionSyncState {
      * @param yRotation 本次同步的Y旋转（度）
      * @param zRotation 本次同步的Z旋转（度）
      * @param secondYRotation 本次同步的第二Y旋转（度）
+     * @param tick 游戏刻序号，同刻入场和更新共用上一刻的差分基准
      */
     fun updateLastTransform(
         position: Vec3,
         xRotation: Float,
         yRotation: Float,
         zRotation: Float,
-        secondYRotation: Float
+        secondYRotation: Float,
+        tick: Long = lastTick + 1
     ) {
         val now = System.nanoTime()
 
@@ -232,16 +173,21 @@ class CreateContraptionSyncState {
         val angVelX: Float
         val angVelY: Float
         val angVelZ: Float
-        if (!initialized) {
-            initialized = true
+        if (tick != lastTick) {
+            baseline = latestSnapshot?.takeIf { tick > lastTick }
+            elapsed = if (baseline == null) 0.0 else (tick - lastTick) * MC_TICK_SECONDS
+            lastTick = tick
+        }
+        val from = baseline
+        if (from == null) {
             velocity = Vec3.ZERO
             angularVelocityRad = Vec3.ZERO
             angVelX = 0f
             angVelY = 0f
             angVelZ = 0f
         } else {
-            velocity = position.subtract(lastPosition).scale(1.0 / MC_TICK_SECONDS)
-            angularVelocityRad = computeAngularVelocityRad(lastRotation, currentRotation, MC_TICK_SECONDS)
+            velocity = position.subtract(from.position).scale(1.0 / elapsed)
+            angularVelocityRad = computeAngularVelocityRad(from.rotation, currentRotation, elapsed)
             angVelX = Math.toDegrees(angularVelocityRad.x).toFloat()
             angVelY = Math.toDegrees(angularVelocityRad.y).toFloat()
             angVelZ = Math.toDegrees(angularVelocityRad.z).toFloat()
@@ -252,7 +198,6 @@ class CreateContraptionSyncState {
         lastYRotation = yRotation
         lastZRotation = zRotation
         lastSecondYRotation = secondYRotation
-        lastRotation = currentRotation
         lastSyncNanoTime = now
 
         latestSnapshot = ContraptionSyncSnapshot(
@@ -275,13 +220,14 @@ class CreateContraptionSyncState {
      * 重置同步状态（首次创建或重建时调用）。
      */
     fun reset() {
-        initialized = false
+        lastTick = Long.MIN_VALUE
+        baseline = null
+        elapsed = 0.0
         lastPosition = Vec3.ZERO
         lastXRotation = 0f
         lastYRotation = 0f
         lastZRotation = 0f
         lastSecondYRotation = 0f
-        lastRotation = Quaternionf()
         lastSyncNanoTime = System.nanoTime()
         latestSnapshot = null
     }

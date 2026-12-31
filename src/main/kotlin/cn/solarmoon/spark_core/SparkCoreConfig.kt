@@ -38,6 +38,13 @@ object SparkCoreConfig {
     @JvmStatic
     val BLOCKING_GAME_TEST_PHYSICS: ModConfigSpec.BooleanValue
 
+    /** 主线程在物理世界启动时读取，控制服务端移动地形和反作用力。 */
+    @JvmStatic
+    val MOVING_TERRAIN: ModConfigSpec.BooleanValue
+
+    @JvmStatic
+    val PLATFORM_FEEDBACK: ModConfigSpec.BooleanValue
+
     // ==================== 内容包诊断 ====================
     /** 客户端进入游戏/重载时如何提示内容包读取问题 */
     @JvmStatic
@@ -74,6 +81,13 @@ object SparkCoreConfig {
                 "Thread ownership still follows singleThreadPhysics. Normal servers, clients and /test are unaffected."
             )
             .define("blockingGameTestPhysics", true)
+
+        MOVING_TERRAIN = builder
+            .comment("服务端为已加载的移动平台生成地形碰撞。重启世界生效。", "Enable server-side moving terrain collision.")
+            .define("movingTerrain", true)
+        PLATFORM_FEEDBACK = builder
+            .comment("向平台引擎回传接触冲量。需要开启 movingTerrain，重启世界生效。", "Apply contact impulses to moving platforms.")
+            .define("platformFeedback", false)
 
         builder.comment(
             "内容包诊断",

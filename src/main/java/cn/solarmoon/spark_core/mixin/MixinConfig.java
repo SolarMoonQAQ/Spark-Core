@@ -21,6 +21,9 @@ public class MixinConfig extends MixinExtrasConfigPlugin {
         if (mixinClassName.contains(".compat.create.")) {
             return hasClass("com.simibubi.create.content.contraptions.Contraption");
         }
+        if (mixinClassName.contains(".compat.jade.")) {
+            return hasClass(targetClassName) && hasClass("dev.ryanhcode.sable.Sable");
+        }
         // 其他mixin正常应用
         return super.shouldApplyMixin(targetClassName, mixinClassName);
     }
