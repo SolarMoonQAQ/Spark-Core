@@ -5,31 +5,42 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3dc
 import org.joml.Quaterniondc
 import org.joml.Vector3d
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** 每维度一个交接队列。Bullet 累加接触冲量，外部引擎按实际步长领取互不重叠的时间片。 */
-internal class PlatformReactions {
-    /** 世界线冲量（N·s）、绕平台枢轴的角冲量（N·m·s）和本次分配的时长（秒）。 */
+/**
+ * 每维度一个交接队列。Bullet 累加接触冲量，外部引擎按实际步长领取互不重叠的时间片。
+ * @param contactScale 本物理世界启动时读取的接触倍率，范围 0..1
+ */
+internal class PlatformReactions(val contactScale: Double = 1.0) {
+    /** 世界线冲量（N·s）、绕平台枢轴的角冲量（N·m·s）和本次分配的时长（秒）。瞬时冲量的时长为 0。 */
     class Impulse(val frame: PlatformFrame, val linear: Vec3, val angular: Vec3, val seconds: Double) {
         /**
          * 平台引擎线程用实际质量与局部惯量限制单向运动学代理产生的过大冲击。两项使用同一倍率。
          * @param mass 质量，单位为千克
          * @param inverseInertia 局部逆惯量张量，单位为 1/(kg·m²)
          * @param rotation 当前平台的局部到世界旋转
+         * @param contactScale 接触冲量倍率，范围 0..1，在线加速度与角加速度限幅前生效
          * @return 0..1，质量或惯量异常时为 0
          */
-        fun scale(mass: Double, inverseInertia: Matrix3dc, rotation: Quaterniondc): Double {
+        fun scale(
+            mass: Double, inverseInertia: Matrix3dc, rotation: Quaterniondc,
+            contactScale: Double = 1.0
+        ): Double {
+            if (contactScale !in 0.0..1.0 || contactScale == 0.0) return 0.0
             if (mass <= 0.0 || !mass.isFinite() || !inverseInertia.isFinite || !rotation.isFinite) return 0.0
             val local = rotation.transformInverse(angular.vector())
             val spin = inverseInertia.transform(local, Vector3d()).length()
             if (!spin.isFinite()) return 0.0
             // 最大线加速度 30 m/s²，最大角加速度 8 rad/s²。约束每秒变化量，独立于引擎步频。
-            return 1.0 / maxOf(1.0, linear.length() / mass / (30.0 * seconds), spin / (8.0 * seconds))
+            return 1.0 / maxOf(1.0 / contactScale, linear.length() / mass / (30.0 * seconds), spin / (8.0 * seconds))
         }
     }
 
     private class Batch(val items: List<Impulse>, val remaining: Double)
+    /** 主线程提交的瞬时冲量（seconds 为 0），由 VS 物理线程逐个领取，独立于接触批次。 */
+    val explicit = ConcurrentLinkedQueue<Impulse>()
     private val pending = AtomicReference<List<Batch>>(emptyList())
     private val round = HashMap<String, Impulse>()
     private val overflow = AtomicBoolean()

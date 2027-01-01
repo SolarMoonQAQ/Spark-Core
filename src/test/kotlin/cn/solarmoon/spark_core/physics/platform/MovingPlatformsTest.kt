@@ -173,6 +173,9 @@ class MovingPlatformsTest {
         assertEquals(0.00015, sample.scale(0.01, inertia, Quaterniond()), 1e-10)
         assertEquals(0.0, sample.scale(Double.NaN, inertia, Quaterniond()), 1e-10)
         assertEquals(1.0, sample.scale(10000.0, org.joml.Matrix3d().scaling(0.00001), Quaterniond()), 1e-10)
+        assertEquals(0.0, sample.scale(100.0, inertia, Quaterniond(), contactScale = 0.0))
+        assertEquals(0.1, sample.scale(10000.0, org.joml.Matrix3d().scaling(0.00001), Quaterniond(), contactScale = 0.1), 1e-10)
+        assertEquals(0.00015, sample.scale(0.01, inertia, Quaterniond(), contactScale = 0.1), 1e-10)
     }
 
     @Test

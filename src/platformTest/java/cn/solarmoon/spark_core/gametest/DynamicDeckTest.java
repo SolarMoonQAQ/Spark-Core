@@ -45,9 +45,55 @@ public final class DynamicDeckTest {
     }
 
     /** 服务端主线程在 VS 异步高速航行中检查受载船的位移、转动和冲量。 */
-    @GameTest(template = "empty_platform", batch = "sparkFastDeck", timeoutTicks = 200)
+    @GameTest(template = "empty_platform", batch = "sparkFastDeck", timeoutTicks = 600)
     public static void fastDeck(GameTestHelper helper) {
         launch(helper, true);
+    }
+
+    /**
+     * 服务端主线程向自由下落且无 Bullet 载荷的甲板施加一次模拟爆炸冲量，检查世界位移、转向和速度。
+     * @param helper 本次测试场地
+     */
+    @GameTest(template = "empty_platform", batch = "sparkDeckExplosion", timeoutTicks = 180)
+    public static void explosionImpulse(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = assemble(level, new BlockPos(39, 150, 5), 1);
+        var ship = (ServerShip) ValkyrienSkies.getShipManagingBlock(level, anchor);
+        var sequence = helper.startSequence().thenExecuteAfter(40, () -> {
+            var fixed = MovingPlatforms.frameAt(level, anchor);
+            helper.assertTrue(fixed != null && !MovingPlatforms.applyImpulseAt(level, fixed, fixed.getWorldPivot(), RIGHT),
+                    "静态船接受了显式冲量");
+            ship.setStatic(false);
+        });
+        sequence.thenWaitUntil(() -> {
+            var frame = MovingPlatforms.frameAt(level, anchor);
+            helper.assertTrue(frame != null && frame.getVelocity().y < -0.05, "目标未进入自由落体");
+        }).thenExecute(() -> {
+            var frame = MovingPlatforms.frameAt(level, anchor);
+            double massKg = ship.getInertiaData().getMass();
+            var center = frame.getWorldPivot();
+            var point = center.add(RIGHT);
+            // 质心以东一格处沿 +Z 冲击。预期平移增速 3 m/s，转轴为 -Y。
+            var impulse = new Vec3(0, 0, 3.0 * massKg);
+            double expectedSpin = -impulse.z / ship.getInertiaData().getInertiaTensor().m11();
+            helper.assertTrue(!MovingPlatforms.applyImpulseAt(level, frame, point, Vec3.ZERO)
+                    && !MovingPlatforms.applyImpulseAt(level, frame, point, new Vec3(Double.NaN, 0, 0)),
+                    "无效冲量被接收");
+            helper.assertTrue(MovingPlatforms.applyImpulseAt(level, frame, point, impulse), "动态船未接受爆炸冲量");
+            helper.startSequence().thenWaitUntil(() -> {
+                var live = frame.refresh(level);
+                helper.assertTrue(live != null && live.getWorldPivot().z - center.z > 0.2,
+                        "爆炸后船体未沿 +Z 移动");
+            }).thenExecute(() -> {
+                var live = frame.refresh(level);
+                double dv = live.getVelocity().z - frame.getVelocity().z;
+                double spin = live.getAngularVelocity().y;
+                double tilt = live.toWorldDirection(RIGHT).z;
+                helper.assertTrue(Math.abs(dv - 3.0) < 0.3, "显式冲量未全量交付一次，Δv=" + dv);
+                helper.assertTrue(spin < -1.0 && tilt > 0.05 && Math.abs(spin - expectedSpin) < Math.abs(expectedSpin) * 0.1,
+                        "偏心爆炸转动异常，ω=" + spin + " 预期=" + expectedSpin + " tilt=" + tilt);
+            }).thenSucceed();
+        });
     }
 
     /**
@@ -162,7 +208,8 @@ public final class DynamicDeckTest {
             ball.set(body);
             return kotlin.Unit.INSTANCE;
         });
-        boolean feedback = cn.solarmoon.spark_core.SparkCoreConfig.getPLATFORM_FEEDBACK().get();
+        double scale = cn.solarmoon.spark_core.SparkCoreConfig.getPLATFORM_CONTACT_IMPULSE_SCALE().get();
+        boolean feedback = scale > 0.0;
         var start = new AtomicReference<PlatformFrame>();
         var sequence = helper.startSequence().thenWaitUntil(() -> helper.assertTrue(impulse.sum() > 0, "未发生偏心冲击"));
         if (feedback) sequence.thenWaitUntil(() -> {
@@ -172,11 +219,14 @@ public final class DynamicDeckTest {
                     "VS 未发布受载船的首次响应");
         });
         // 首次响应可能只包含一个时间片。观察对照船继续自由下落后的两船运动。
+        // 高速组的长甲板转动惯量大，给船体留出约 0.65 秒物理时间积累可观测的倾角。
+        double fallSpeedGain = fast ? 6.5 : 1.5;
         sequence.thenExecute(() -> start.set(b.refresh(level))).thenWaitUntil(() -> {
             var free = b.refresh(level);
-            helper.assertTrue(free != null && free.getVelocity().y < start.get().getVelocity().y - 1.5
+            helper.assertTrue(free != null && free.getVelocity().y < start.get().getVelocity().y - fallSpeedGain
                             && free.getWorldPivot().y < start.get().getWorldPivot().y - 0.25,
-                    "等待对照船在冲击后继续自由下落");
+                    "等待对照船在冲击后继续自由下落，初速=" + start.get().getVelocity()
+                            + " 当前速度=" + (free == null ? "离场" : free.getVelocity()));
         }).thenExecute(() -> {
             physics.submitImmediateTask(PPhase.PRE, () -> {
                 physics.getWorld().detachBody(ball.get());
@@ -195,8 +245,9 @@ public final class DynamicDeckTest {
             if (fast) helper.assertTrue(drift.x > 12 && live.getVelocity().x > 100, "双船未保持高速航行");
             if (feedback) {
                 double received = -dv * mass;
-                helper.assertTrue(Math.abs(received - impulse.sum()) < 0.1 * impulse.sum(),
-                        "船体收到的竖直冲量 " + received + " 与接触冲量 " + impulse.sum() + " 不符，航行位移 " + drift);
+                double expected = impulse.sum() * scale;
+                helper.assertTrue(Math.abs(received - expected) < 0.1 * expected,
+                        "船体收到的竖直冲量 " + received + " 与预期冲量 " + expected + " 不符，航行位移 " + drift);
                 helper.assertTrue(dy < -1e-4 && tilt < -1e-4 && dv < -1e-4 && spin < -1e-4 && Math.abs(spin) < 1.0,
                         "载荷应使船体下沉并绕负 Z 轴转动，dy=" + dy + " tilt=" + tilt + " dv=" + dv + " spin=" + spin);
             } else {

@@ -19,7 +19,7 @@ internal class PlatformTerrain(
     private val physics: PhysicsLevel,
     private val level: ServerLevel,
     private val source: PlatformSource,
-    feedback: Boolean
+    val reactions: PlatformReactions?
 ) {
     private val merger = BlockMerger(physics)
     private val instances = HashMap<String, Any>()
@@ -30,12 +30,6 @@ internal class PlatformTerrain(
     private var lastTick = Long.MIN_VALUE
 
     private val sections = HashMap<SectionPos, PlatformSection>()
-    val reactions = if (feedback) PlatformReactions() else null
-    private var unregister: (() -> Unit)? = null
-
-    init {
-        reactions?.applySafely { unregister = source.listen(level, reactions) }
-    }
 
     /**
      * 主线程按地形变更通知失效本节及邻接节，覆盖跨边界的动态形状。
@@ -172,18 +166,8 @@ internal class PlatformTerrain(
         }
     }
 
-    /** 主线程在物理线程空闲或退出后解除监听。刚体由下一预步或物理空间销毁流程回收。 */
+    /** 主线程在物理线程空闲或退出后清理采样数据。刚体由下一预步或物理空间销毁流程回收。 */
     fun stop() {
-        unregister?.let { release ->
-            try {
-                release()
-            } catch (error: LinkageError) {
-                MovingPlatforms.warn("反馈 API 链接", error.message, error)
-            } catch (error: Exception) {
-                MovingPlatforms.warn("反馈监听解绑", error.message, error)
-            }
-        }
-        unregister = null
         reactions?.clear()
         instances.clear()
         blocks.clear()

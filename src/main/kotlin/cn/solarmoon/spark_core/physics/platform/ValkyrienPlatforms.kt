@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.physics.platform
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.Vec3
 import net.minecraftforge.fml.ModList
 import org.joml.Vector3d
 import org.joml.Matrix3d
@@ -67,6 +68,13 @@ private object ValkyrienPlatforms : PlatformSource {
     private val targets = java.util.concurrent.ConcurrentHashMap<String, PlatformReactions>()
     private var unsubscribe: (() -> Unit)? = null
 
+    /** 主线程拒绝静态船，向本维度的 VS 物理线程交付一次世界冲量。 */
+    override fun applyImpulse(level: ServerLevel, target: PlatformView, linear: Vec3, angular: Vec3): Boolean {
+        if (!target.frame.acceptsReactions) return false
+        val reactions = targets[level.dimensionId] ?: return false
+        return reactions.explicit.offer(PlatformReactions.Impulse(target.frame, linear, angular, 0.0))
+    }
+
     /** 主线程按维度注册，所有维度共用一个 VS 监听器。最后一个世界离开时解绑。 */
     override fun listen(level: ServerLevel, reactions: PlatformReactions): () -> Unit {
         val dimension = level.dimensionId
@@ -77,6 +85,7 @@ private object ValkyrienPlatforms : PlatformSource {
         targets[dimension] = reactions
         return {
             targets.remove(dimension, reactions)
+            reactions.explicit.clear()
             if (targets.isEmpty()) {
                 unsubscribe?.invoke()
                 unsubscribe = null
@@ -89,7 +98,21 @@ private object ValkyrienPlatforms : PlatformSource {
         val world = event.world
         val reactions = targets[world.dimension] ?: return
         val dt = event.delta
-        for (impulse in reactions.take(world.dimension, dt)) reactions.applySafely {
+        if (!dt.isFinite() || dt <= 0.0) return
+        while (true) apply(event, reactions, reactions.explicit.poll() ?: break)
+        for (impulse in reactions.take(world.dimension, dt)) apply(event, reactions, impulse)
+    }
+
+    /**
+     * VS 物理线程对当前舰船施加力和力矩。瞬时冲量在单步内全量交付，仅接触时间片参与倍率与限幅。
+     * @param event 当前维度的物理步
+     * @param reactions 本维度冲量队列
+     * @param impulse 待交付的世界冲量
+     */
+    private fun apply(event: PhysTickEvent, reactions: PlatformReactions, impulse: PlatformReactions.Impulse) {
+        reactions.applySafely {
+            val world = event.world
+            val dt = event.delta
             val frame = impulse.frame
             val ship = world.getShipById(frame.id.toLong()) ?: return@applySafely
             if (ship.isStatic) return@applySafely
@@ -97,7 +120,9 @@ private object ValkyrienPlatforms : PlatformSource {
             if (pose.positionInShip.distanceSquared(frame.localPivot.vector()) > 1e-8 ||
                 !frame.matchesMotion(pose.positionInWorld.mc()) ||
                 kotlin.math.abs(pose.shipToWorldRotation.dot(frame.rotation())) < 0.85) return@applySafely
-            val scale = impulse.scale(ship.mass, Matrix3d(ship.momentOfInertia).invert(), pose.shipToWorldRotation)
+            val scale = if (impulse.seconds == 0.0) 1.0 else impulse.scale(
+                ship.mass, Matrix3d(ship.momentOfInertia).invert(), pose.shipToWorldRotation, reactions.contactScale
+            )
             if (scale <= 0.0) return@applySafely
             val force = impulse.linear.vector().mul(scale / dt)
             val torque = impulse.angular.vector().mul(scale / dt)

@@ -5,9 +5,17 @@ Spark Core 支持 Create 自带的装置实体，也支持 NeoForge 1.21.1 的 S
 ## 使用条件
 
 - 在运行环境安装相应平台模组及其依赖。Spark 的 JAR 不包含平台模组。三个平台模组均未安装时，`MovingPlatforms.isAvailable()` 为 `false`，查询返回空结果，`toWorld` 返回输入点。
-- 服务端 `config/spark_core-common.toml` 中的 `movingTerrain = true` 启用 Sable 或 VS 的自动碰撞，`platformFeedback = false` 关闭反作用力。两项均在物理世界启动时读取。关闭自动碰撞时可使用主线程坐标与射线查询。Create 装置跟随实体生命周期在逻辑两端各自挂载一个运动学刚体，独立于这两项配置。
+- 服务端从 `config/spark_core-common.toml` 的 `[movingPlatforms]` 分组读取 Sable 或 VS 的碰撞与接触反馈配置，重启世界生效。Create 装置跟随实体生命周期在逻辑两端各自挂载一个运动学刚体，独立于这两项配置。
 - 开启接触响应并在 `collideWithGroups` 中包含 `CollisionGroups.TERRAIN` 的动态刚体可以直接落在平台上。代理只参与接触求解，禁止为它创建关节。下游若自行过滤碰撞宿主，需要放行 `PlatformSurface`。已有独立甲板代理的宿主应为相应刚体覆写 `PhysicsHost.acceptsMovingTerrain(body)` 并返回 `false`。此方法只筛选区块平台，在主线程采样和物理线程配对两处执行。请使用无副作用且能跨线程读取的判断。默认返回 `true`，不预留任何下游碰撞位。
 - Sable 和 VS 只采样已加载且归属明确的平台区块。接触区即时构建，每轮额外预取至多 6 节。单次局部采样区域任一边超过 256 格时跳过该区域。平台须使用单位缩放。没有玩家的测试服需要由测试夹具保证船厂区域已加载。VS 船厂与 Sable 地块仅提供平台几何，普通地形高程索引、唤醒与脏节广播均排除这部分存储空间。
+
+```toml
+[movingPlatforms]
+enableCollisions = true
+contactImpulseScale = 0.1
+```
+
+`enableCollisions` 控制船体方块的自动碰撞。关闭后仍可查询坐标、检测射线和施加显式冲量。`contactImpulseScale` 的范围为 `0.0` 至 `1.0`，默认值为 `0.1`。需要甲板承托且希望关闭接触反馈时，保持 `enableCollisions = true` 并设置 `contactImpulseScale = 0.0`。
 
 ```java
 // 自行处理甲板碰撞的宿主。privateDeckBody 是当前使用专用代理的刚体引用。
@@ -83,11 +91,24 @@ if (platform != null) {
 
 装置表面速度与本子步写入 Bullet 的速度一致，主线程停止更新超过 60 毫秒时外推终止。湿滑系数用 `platform.slipAt(worldBlock, material)`，参数为接触面内侧的世界方块位置和方块物理材质。流体采样来自物理地形。`PlatformWetness` 仅作用于 `slipAt()`，不影响 `sampleFluid` 和 `sampleFluidBatch` 的浮力采样。主线程按上一轮接触位置检查降雨与水体遮挡。Sable 使用水体遮挡区域，VS 使用船厂局部空气连通性。VS 需要启用连通性才能识别密封舱。首次接触或连通状态未知时按外部水体处理，首次接触的降雨贡献为零。
 
-## 可选反作用力
+## 自动接触反馈
 
-Create 装置始终由自身控制器驱动。对 Sable 和 VS 开启 `platformFeedback` 后，Spark 将求解得到的法向和两个摩擦方向的冲量按平台合并，同时累计相对枢轴的角冲量。每个游戏刻产生一轮持续 50 毫秒的反馈。平台引擎按实际步长分摊冲量，60 Hz 回调每步领取一轮的三分之一。积压最多保留四轮，溢出时舍弃最早一轮并记录警告。采样检测到卸载、换绑或不连续运动时，撤销相关目标的待处理冲量。
+Create 装置始终由自身控制器驱动。Sable 和 VS 的接触倍率大于零且自动碰撞开启时，Spark 将求解得到的法向和两个摩擦方向的冲量按平台合并，同时累计相对枢轴的角冲量。每个游戏刻产生一轮持续 50 毫秒的反馈。平台引擎按实际步长分摊冲量，60 Hz 回调每步领取一轮的三分之一。积压最多保留四轮，溢出时舍弃最早一轮并记录警告。采样检测到卸载、换绑或不连续运动时，撤销相关目标的待处理冲量。
 
-Sable 在预步将世界冲量转换到当前局部空间。VS 在物理回调把分摊的冲量除以当步时长，向质心施加世界力并施加世界力矩。两者按实际质量和转动惯量统一缩放线冲量和角冲量，反馈产生的线加速度上限为 30 m/s²，角加速度上限为 8 rad/s²。这是两个独立求解器之间的近似耦合，达到限幅时只回传部分冲量。下游应核对已有的载荷传递逻辑，避免重复施力。
+Sable 在预步将世界冲量转换到当前局部空间，按 1 kpg ≈ 1000 kg 近似换算。暂停时清空待消费的接触冲量并保留承托。VS 使用千克，在物理回调中将分摊的冲量除以实际步长，向质心施加世界力和力矩。两个引擎在单位换算和倍率生效后，按实际质量和转动惯量对线冲量、角冲量等比例限幅，线加速度上限为 30 m/s²，角加速度上限为 8 rad/s²。下游应核对已有的载荷传递逻辑，避免重复施力。
+
+## 显式冲量
+
+在服务端主线程调用 `MovingPlatforms.applyImpulseAt`。世界作用点用格，世界冲量向量用 N·s，方向指向平台受力方向。Spark 按平台当前质心计算角冲量 `(作用点 − 质心) × 冲量`。传入质心可只施加平动冲量。单位换算由适配器完成，调用方无需乘物理步长、配置倍率或引擎质量系数。
+
+```java
+// level 为 ServerLevel，hit 为本刻的 PlatformHit，blastCenter 为爆心世界坐标。
+Vec3 point = hit.getLocation();
+Vec3 impulse = point.subtract(blastCenter).normalize().scale(12000.0);
+boolean accepted = MovingPlatforms.applyImpulseAt(level, hit.getFrame(), point, impulse);
+```
+
+显式冲量独立于 `movingPlatforms.enableCollisions`、接触倍率和接触限幅，不需要平台附近存在 Spark 刚体。返回 `true` 表示 Sable 已施加冲量或 VS 已接收一次性请求。VS 在物理回调中校验目标并整次交付，卸载、切换静态或位姿失效时丢弃。每次冲击只提交一次。非服务端主线程、目标不可用、Create 装置、静态船、暂停的 Sable、零冲量或非有限输入返回 `false`。
 
 ## 验证
 
@@ -96,15 +117,16 @@ Sable 在预步将世界冲量转换到当前局部空间。VS 在物理回调�
 .\gradlew --offline -PplatformTest=none runGameTestServer
 .\gradlew --offline -PplatformTest=create runGameTestServer
 .\gradlew --offline -PplatformTest=vs-create test runGameTestServer
-.\gradlew --offline -PplatformTest=vs-create -PplatformFeedback=false runGameTestServer
+.\gradlew --offline -PplatformTest=vs-create -PplatformContactImpulseScale=0 runGameTestServer
 .\gradlew --offline -PplatformTest=vs runGameTestServer
 ```
 
 测试代码位于 `src/platformTest` 和 `src/createTest`。带 `platformTest` 参数的服务端在 `build/platform-runs/<模式>` 中运行，测试前后清理该目录里的专用世界。离线运行需要已缓存依赖。
 
-`vs-create` 加载 VS 与 Create，`vs` 单独加载 VS。VS 夹具加载船厂的全部活跃区块，开启空气连通性，同步两个引擎的步进，并在同一游戏刻释放两艘船。
+`vs-create` 加载 VS 与 Create，`vs` 单独加载 VS。VS 夹具加载船厂的全部活跃区块，开启空气连通性，使用 VS 异步物理（`synchronizePhysics = false`），并在同一游戏刻释放两艘船。
 
 - `sparkMovingPlatform` 在约一千三百万格处验证双精度承托、切向冲量和方块映射。`none` 要求所有平台适配器均未启用。
 - `sparkRealDeck` 检查实际装配、长射线、遮挡和过滤、连续承托时的刚体复用以及换块后的接触材质。`sparkSealedDeck` 比较水下舱内外的实际湿滑系数。
-- `sparkDynamicDeck` 用两艘同形自由落体船做对照。60 kg 球体以相对甲板向下 8 m/s 的速度冲击其中一艘船质心以东一格的位置。显式测试模式默认开启反馈，关闭反馈的对照要求接触成立且两船的位移、倾角、竖直速度和角速度差均接近零。
+- `sparkDynamicDeck` 用两艘同形自由落体船做对照。60 kg 球体以相对甲板向下 8 m/s 的速度冲击其中一艘船质心以东一格的位置。按配置倍率验证船体动量，倍率为零时要求接触成立且两船的位移、倾角、竖直速度和角速度差均接近零。
+- `sparkDeckExplosion` 向自由下落的船体偏心施加显式冲量，检查平移增速、角速度、位移和转向。倍率为零时也要求完整响应。
 - `sparkCreateDeck` 与 `sparkMovingBearing` 验证机械轴承装拆、偏心点速度、承托、方块定位及旋转中材质与几何切换。

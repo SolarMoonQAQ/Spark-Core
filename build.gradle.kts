@@ -444,13 +444,14 @@ tasks.named("runGameTestServer") {
     if (platformMode != null) {
         val dir = gameTestRunDir.get().asFile
         val vsTest = testShips
-        val feedback = providers.gradleProperty("platformFeedback").orElse("true").get().toBooleanStrict()
+        val contactScale = providers.gradleProperty("platformContactImpulseScale").orElse("0.1").get().toDouble()
+        require(contactScale in 0.0..1.0) { "platformContactImpulseScale must be between 0 and 1" }
         doFirst {
             val world = dir.resolve("world").canonicalFile
             require(world.parentFile == dir.canonicalFile && world.name == "world")
             if (world.exists()) check(world.deleteRecursively())
             if (vsTest) {
-                // 动态对照需要从第一刻开始自由运动，VS 每个游戏刻执行三个物理步。
+                // 动态对照在船厂区块就绪后释放双船，VS 物理线程异步步进。
                 val vsConfig = world.resolve("serverconfig/valkyrienskies/vs-core-server.toml")
                 vsConfig.parentFile.mkdirs()
                 vsConfig.writeText("""
@@ -465,7 +466,13 @@ tasks.named("runGameTestServer") {
             }
             val config = dir.resolve("config/spark_core-common.toml")
             config.parentFile.mkdirs()
-            config.writeText("blockingGameTestPhysics=true\nmovingTerrain=true\nplatformFeedback=$feedback\n")
+            config.writeText("""
+                blockingGameTestPhysics = true
+
+                [movingPlatforms]
+                enableCollisions = true
+                contactImpulseScale = $contactScale
+            """.trimIndent() + "\n")
         }
     }
 }

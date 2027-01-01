@@ -10,6 +10,7 @@ import cn.solarmoon.spark_core.physics.body.*
 import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
 import cn.solarmoon.spark_core.physics.platform.PlatformContacts
 import cn.solarmoon.spark_core.physics.platform.PlatformTerrain
+import cn.solarmoon.spark_core.physics.platform.PlatformReactions
 import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import cn.solarmoon.spark_core.physics.terrain.FluidSample
 import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkManager
@@ -165,6 +166,7 @@ abstract class PhysicsLevel(
     lateinit var terrainManager: PhysicsChunkManager
     internal var platformTerrain: PlatformTerrain? = null
         private set
+    private var unregisterPlatforms: (() -> Unit)? = null
     @Volatile
     internal var platformContacts: PlatformContacts? = null
     private var roundSteps = 1
@@ -474,8 +476,13 @@ abstract class PhysicsLevel(
     private fun startRuntime(onInitialized: (() -> Unit)? = null) {
         val level = mcLevel as? ServerLevel
         val source = MovingPlatforms.source
-        if (level != null && source != null && SparkCoreConfig.MOVING_TERRAIN.get()) {
-            platformTerrain = PlatformTerrain(this, level, source, SparkCoreConfig.PLATFORM_FEEDBACK.get())
+        if (level != null && source != null) {
+            // 显式冲量与地形采样独立，按维度绑定 VS 物理回调。
+            val reactions = PlatformReactions(SparkCoreConfig.PLATFORM_CONTACT_IMPULSE_SCALE.get())
+            reactions.applySafely { unregisterPlatforms = source.listen(level, reactions) }
+            if (SparkCoreConfig.PLATFORM_COLLISIONS_ENABLED.get()) {
+                platformTerrain = PlatformTerrain(this, level, source, reactions.takeIf { it.contactScale > 0.0 })
+            }
         }
         PhysicsRigidBody.logger2.setLevel(java.util.logging.Level.WARNING) // 防止创建log刷屏
         New6Dof.logger2.setLevel(java.util.logging.Level.WARNING)
@@ -542,6 +549,8 @@ abstract class PhysicsLevel(
         physicsTickChannel.tryReceive() // 丢弃旧循环未消费的请求，不能给新世界多跑一步。
         stateFlow.value = PhysicsLevelState.IDLE
 
+        MovingPlatforms.guarded { unregisterPlatforms?.invoke() }
+        unregisterPlatforms = null
         platformTerrain?.stop()
         platformTerrain = null
         platformContacts = null
