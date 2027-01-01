@@ -61,8 +61,18 @@ public class SparkMolangContext<T extends IAnimatable<?>> extends MolangContext<
      * @param animTime   当前动画时间（秒）
      */
     public void reset(T animatable, double animTime) {
+        reset(animatable, animTime, 0);
+    }
+
+    /**
+     * 求值线程绑定动画实例的时钟。
+     * @param animatable 当前动画体
+     * @param animTime 当前采样时间，单位秒
+     * @param deltaTime 实例本步有效播放时长，单位秒
+     */
+    public void reset(T animatable, double animTime, double deltaTime) {
         setEntity(animatable);
-        prepareEvaluation((float) animTime);
+        prepareEvaluation((float) animTime, deltaTime);
         this.variableBridge.setAnimatable(animatable);
     }
 

@@ -17,6 +17,7 @@ public class MolangContext<T> {
     private @Nullable T entity;
     private final MutableObjectBinding variableStorage;
     private double animTime;
+    private double deltaTime;
 
     public MolangContext() {
         this(null, new MutableObjectBinding());
@@ -45,7 +46,17 @@ public class MolangContext<T> {
     }
 
     public void prepareEvaluation(float timeS) {
+        prepareEvaluation(timeS, 0);
+    }
+
+    /**
+     * 求值线程在本次表达式开始时设置时钟。
+     * @param timeS 当前实例或轨道时间，单位秒
+     * @param deltaS 本步有效播放时长，单位秒，倒放为负，非动画上下文为零
+     */
+    public void prepareEvaluation(float timeS, double deltaS) {
         this.animTime = timeS;
+        this.deltaTime = deltaS;
     }
 
     // === @QueryBinding 属性 ===
@@ -56,6 +67,12 @@ public class MolangContext<T> {
     @QueryBinding("anim_time")
     public double queryAnimTime() {
         return animTime;
+    }
+
+    /** @return 本次动画求值使用的有效步长，单位秒 */
+    @QueryBinding("delta_time")
+    public double queryDeltaTime() {
+        return deltaTime;
     }
 
     // === Variable 存储 ===

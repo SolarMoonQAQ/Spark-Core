@@ -16,6 +16,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [基岩版动画的取时与权重混合](已实现/anim_time_update_plan.md) | NeoForge 支持秒数、变速、`anim_time_update`、动态权重与增量混合。Forge 1.20.1 编译通用 MoLang 运行时，保留动画播放器源码与测试。 |
 | [刚体接触点的双向摩擦验证](已实现/物理求解-接触点双向摩擦验证.md) | `ContactFrictionTest` 在双精度原生库上验证两行独立限幅、方向长度与自动选轴。 |
 | [传播音效的逐波面音速](已实现/传播音效-逐波面音速.md) | `SoundSourcePoint` 冻结音速，定点载荷与动态采样由 `SoundSourcePointTest` 校验。 |
 | [particle_camera_distance_plan.md](已实现/particle_camera_distance_plan.md) | NeoForge 已实现发射器和粒子的相机距离查询。Forge 保留源码和测试，粒子模块暂未编译。 |

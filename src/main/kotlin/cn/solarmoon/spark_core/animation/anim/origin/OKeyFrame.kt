@@ -45,7 +45,14 @@ data class OKeyFrame(
             ).xmap({ it.map({ it }, { it }) }, { Either.left(it) })
         ).xmap(
             { it.map( { it }, { it }) },
-            { Either.right(it) }
+            { frames ->
+                val key = frames[0f]
+                if (frames.size == 1 && key != null && key.pre == key.post && key.interpolation == InterpolationType.LINEAR) {
+                    Either.right(frames)
+                } else {
+                    Either.left(frames)
+                }
+            }
         )
 
         @JvmStatic

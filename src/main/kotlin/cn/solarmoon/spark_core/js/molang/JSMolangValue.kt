@@ -46,13 +46,20 @@ private object MolangConstantCache {
         (cache[expr] ?: cache.computeIfAbsent(expr) { it.toDoubleOrNull() ?: dynamic }) as? Double
 }
 
-/** 从 AnimInstance 获取 IAnimatable 的上下文并设置动画时间 */
+/** 同一动画体可复用上下文。实例时钟只在本次求值内可见，包含嵌套调用。 */
 @Suppress("UNCHECKED_CAST")
-private fun AnimInstance.toSparkContext(sampleTime: Float = sharedSampleTime): SparkMolangContext<*> {
-    val ctx = holder.getMolangContext()
-    val animTime = expressionTime(sampleTime)
-    (ctx as SparkMolangContext<IAnimatable<*>>).reset(holder, animTime)
-    return ctx
+private inline fun <T> AnimInstance.withAnimContext(
+    sampleTime: Float = sharedSampleTime, evaluate: (SparkMolangContext<*>) -> T
+): T {
+    val ctx = holder.getMolangContext() as SparkMolangContext<IAnimatable<*>>
+    val previous = ctx.timeS
+    val previousDelta = ctx.queryDeltaTime()
+    ctx.reset(holder, expressionTime(sampleTime), deltaSeconds.toDouble())
+    return try {
+        evaluate(ctx)
+    } finally {
+        ctx.prepareEvaluation(previous, previousDelta)
+    }
 }
 
 /** 从 IAnimatable 获取上下文 */
@@ -68,8 +75,7 @@ fun JSMolangValue.evalAsDouble(anim: AnimInstance): Double = evalAsDouble(anim, 
 
 internal fun JSMolangValue.evalAsDouble(anim: AnimInstance, sampleTime: Float): Double {
     MolangConstantCache[value]?.let { return it }
-    val ctx = anim.toSparkContext(sampleTime)
-    return MolangContextRegistry.compile(value, ctx).evaluate(ctx)
+    return anim.withAnimContext(sampleTime) { ctx -> MolangContextRegistry.compile(value, ctx).evaluate(ctx) }
 }
 
 @JvmName("evalAsDouble")
@@ -110,8 +116,7 @@ fun JSMolangValue.evalAsBoolean(ctx: SparkMolangContext<*>): Boolean {
 @JvmName("evalAsString")
 fun JSMolangValue.evalAsString(anim: AnimInstance): String {
     MolangConstantCache[value]?.let { return it.toString() }
-    val ctx = anim.toSparkContext()
-    return MolangContextRegistry.compileString(value, ctx).evaluate(ctx)
+    return anim.withAnimContext { ctx -> MolangContextRegistry.compileString(value, ctx).evaluate(ctx) }
 }
 
 @JvmName("evalAsString")
@@ -127,8 +132,7 @@ fun JSMolangValue.evalAsString(animatable: IAnimatable<*>): String {
  * 走 StringExpression 通道，数值字符串解析回 Double。
  */
 fun JSMolangValue.evalAsObject(anim: AnimInstance): Any? {
-    val ctx = anim.toSparkContext()
-    return MolangContextRegistry.evalAsObject(value, ctx)
+    return anim.withAnimContext { ctx -> MolangContextRegistry.evalAsObject(value, ctx) }
 }
 
 @JvmName("eval")

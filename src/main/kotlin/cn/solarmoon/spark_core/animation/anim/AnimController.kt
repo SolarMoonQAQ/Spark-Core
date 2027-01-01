@@ -8,12 +8,8 @@ import cn.solarmoon.spark_core.animation.model.origin.OModel
 import cn.solarmoon.spark_core.animation.state.AnimStateMachine
 import cn.solarmoon.spark_core.animation.state.origin.OAnimStateMachineSet
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController
-import cn.solarmoon.spark_core.util.minus
-import cn.solarmoon.spark_core.util.plus
-import cn.solarmoon.spark_core.util.toEuler
 import cn.solarmoon.spark_core.util.toVec3
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.world.phys.Vec3
 import org.joml.Quaterniond
 import org.joml.Vector3f
 import java.util.SortedMap
@@ -93,19 +89,26 @@ class AnimController(
     // 物理线程可在主线程 tick 遍历时创建层，保留组号顺序并允许并发迭代。
     val layers: SortedMap<Int, AnimLayer> = ConcurrentSkipListMap()
 
-    var speedChangeTime = 0
-        private set
-    var overallSpeed = 1.0f
-        private set
+    /** 按请求发布倍率和时长。物理线程只扣除本步开始时选中的请求，回调提交的请求从下一步开始。 */
+    private class SpeedChange(steps: Int, private val speed: Float) {
+        @Volatile var remaining = steps
+            private set
+        val multiplier get() = if (remaining > 0) speed else 1f
+
+        fun finishStep() {
+            if (remaining > 0) remaining--
+        }
+    }
+
+    @Volatile private var speedChange = SpeedChange(0, 1f)
+    val speedChangeTime get() = speedChange.remaining
+    val overallSpeed get() = speedChange.multiplier
 
     val isPlayingAnim get() = layers.values.any { it.isPlaying }
 
-    /**
-     * 在指定时间内改变动画整体速度，时间结束后复原
-     */
+    /** 整体播放倍率恰好作用于接下来的 [time] 个物理步。非正时长或非有限倍率恢复正常播放。 */
     fun changeSpeed(time: Int, speed: Float) {
-        overallSpeed = speed
-        speedChangeTime = time
+        speedChange = SpeedChange(if (speed.isFinite()) time.coerceAtLeast(0) else 0, speed)
     }
 
     fun playAnimation(anim: AnimInstance) {
@@ -146,7 +149,7 @@ class AnimController(
     }
 
     /**
-     * 判断既有绑定是否仍然对应当前模型与已发布资源。
+     * 判断绑定是否对应当前模型与已发布资源。
      */
     private fun isCurrent(previous: Binding): Boolean {
         val index = animatable.modelController.model?.index
@@ -166,7 +169,7 @@ class AnimController(
      *
      * 新绑定先以空状态机表发布，构建完成后再补上状态机表。原因：构建根状态机会同步启动它，
      * `start()` 立即进入初态并执行入口动作，入口动作播放动画时会回头读本控制器的 [originAnimations]。
-     * 若此时 [binding] 还是旧值（首次绑定则为 null），那次读取会判定为「需要重绑」并再次构建，
+     * 若此时 [binding] 未发布，那次读取会判定为「需要重绑」并再次构建，
      * 形成无限递归（栈溢出）。以空表先行发布后，嵌套读取看到的就是本次绑定，直接返回。
      */
     private fun rebind(previous: Binding?): Binding {
@@ -203,8 +206,12 @@ class AnimController(
     private val tmpRot = Quaterniond()
     /** 骨骼混合累积缩放（每帧复用） */
     private val tmpScale = Vector3f(1f)
-    /** 临时四元数，用于每层的 slerp/mul 中间值构造 */
+    /** 层内采样与层间混合共用同一组缓冲区。 */
+    private val tmpLayerPos = Vector3f()
+    private val tmpLayerScale = Vector3f()
     private val tmpLayerRot = Quaterniond()
+    private val tmpDeltaRot = Quaterniond()
+    private val tmpDeltaScale = Vector3f()
 
     fun blendBone(boneName: String): KeyAnimData {
         val pos = tmpPos.zero()
@@ -212,32 +219,31 @@ class AnimController(
         val scale = tmpScale.set(1f, 1f, 1f)
         var contributed = false
         layers.values.forEach { layer ->
-            val weight = layer.getBoneWeight(boneName).toDouble()
-            if (weight == 0.0) return@forEach // 先查 HashSet.contains，无动画则跳过昂贵的 blendBone
+            val weight = layer.sampleBone(boneName, tmpLayerPos, tmpLayerRot, tmpLayerScale)
+            if (weight == 0f) return@forEach
             contributed = true
-            val boneTransform = layer.blendBone(boneName)
             when(layer.blendMode) {
                 BlendMode.OVERRIDE -> {
-                    pos.lerp(boneTransform.position.toVector3f(), weight.toFloat())
-                    rot.slerp(tmpLayerRot.identity().rotateZYX(boneTransform.rotation.z, boneTransform.rotation.y, boneTransform.rotation.x), weight)
-                    scale.lerp(boneTransform.scale.toVector3f(), weight.toFloat())
+                    pos.lerp(tmpLayerPos, weight)
+                    rot.slerp(tmpLayerRot, weight.toDouble())
+                    scale.lerp(tmpLayerScale, weight)
                 }
                 BlendMode.ADDITIVE -> {
-                    pos.add(boneTransform.position.toVector3f())
-                    rot.mul(tmpLayerRot.identity().rotateZYX(boneTransform.rotation.z, boneTransform.rotation.y, boneTransform.rotation.x))
-                    // 最终缩放 = 下层缩放 × [1 + 权重 × (Additive缩放 - 1)]
-                    scale.mul((Vec3(1.0, 1.0, 1.0) + (boneTransform.scale - Vec3(1.0, 1.0, 1.0)).multiply(Vec3(weight, weight, weight))).toVector3f())
+                    // 增量从零位移、单位旋转和单位缩放插值，再合成到下层姿态。
+                    pos.fma(weight, tmpLayerPos)
+                    rot.mul(if (weight == 1f) tmpLayerRot else tmpDeltaRot.identity().slerp(tmpLayerRot, weight.toDouble()))
+                    scale.mul(tmpDeltaScale.set(1f).lerp(tmpLayerScale, weight))
                 }
             }
         }
         if (!contributed) return KeyAnimData.IDENTITY
-        return KeyAnimData(pos.toVec3(), rot.toEuler().toVec3(), scale.toVec3())
+        return KeyAnimData(pos.toVec3(), rot.toBoneAngles(), scale.toVec3())
     }
 
     /** 可选的整姿态处理器。物理线程在子步开始时读取，解绑会再提交一次原动画。 */
     @Volatile var poseModifier: PoseModifier? = null
 
-    /** 物理控制器依赖本步混合姿态时开启。视觉 LOD 仍可用于查询，但不再跳过采样。 */
+    /** 物理控制器依赖本步混合姿态时开启。每步采样，视觉 LOD 保留查询能力。 */
     @Volatile var requireFullPose = false
 
     private var frame: PoseFrame? = null
@@ -269,12 +275,16 @@ class AnimController(
 
     /** 同一子步只推进一次片段。无世界的宿主可传入已有的 LOD 等级。 */
     internal fun advancePose(lod: Int?) {
+        val rate = speedChange
         try {
             val modifier = poseModifier
             val previous = frame
             val playing = isPlayingAnim
             if (!playing && modifier == null && previous == null) return
-            if (playing) layers.values.forEach { it.physicsTick(overallSpeed) }
+            if (playing) {
+                val multiplier = rate.multiplier
+                layers.values.forEach { it.physicsTick(multiplier) }
+            }
 
             val model = animatable.modelController.model
             lodLevel = lod ?: animatable.animLevel?.let { level ->
@@ -293,7 +303,7 @@ class AnimController(
             val skip = lodSkipIntervals[lodLevel.coerceIn(0, 3)]
             if (skip > 0 && !requireFullPose && !rebind) {
                 skipCounter = (skipCounter + 1) % (skip + 1)
-                // 最后一个片段退出时需清理上次的增量和标量，此后可能不再有活跃帧。
+                // 最后一个片段退出时立即清理上次的增量和标量，避免休眠期间残留。
                 if (skipCounter != 0 && (!playing || isPlayingAnim)) return
             }
 
@@ -330,8 +340,7 @@ class AnimController(
                 pose.commit(work.samples)
             }
         } finally {
-            if (speedChangeTime > 0) speedChangeTime--
-            else overallSpeed = 1.0f
+            rate.finishStep()
         }
     }
 
@@ -348,7 +357,7 @@ class AnimController(
     }
 
     fun tick() {
-        // 绑定检查与状态机推进同在主线程：资源在这一 tick 之前已发布时，第一次点击/第一帧就能生效。
+        // 主线程先检查绑定再推进状态机，确保本步能使用已发布的资源。
         val models = animatable.modelController
         if (poseModifier != null) {
             val model = models.model

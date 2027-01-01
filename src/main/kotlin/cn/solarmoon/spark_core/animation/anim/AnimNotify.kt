@@ -11,7 +11,6 @@ sealed class AnimNotify(val id: String) {
 
     class Point(id: String, val time: Float) : AnimNotify(id) {
         private val handlers = mutableListOf<Point.(AnimInstance) -> Unit>()
-        private var lastTime: Float = -1f
 
         fun onEnter(handler: Point.(AnimInstance) -> Unit) {
             handlers.add(handler)
@@ -22,31 +21,11 @@ sealed class AnimNotify(val id: String) {
 
         override fun seek(anim: AnimInstance) {
             cursor = anim.time
-            lastTime = anim.typedTime
             initial = false
         }
 
-        override fun check(anim: AnimInstance) {
-            if (anim.hasTrackTimes) {
-                checkSharedTime(anim)
-                return
-            }
-            val t = anim.typedTime.toFloat()
-
-            if (time == 0f && lastTime < 0f && t == 0f) {
-                handlers.forEach { it(this, anim) }
-            }
-
-            if (lastTime >= 0f) {
-                if (lastTime < time && t >= time) {
-                    handlers.forEach { it(this, anim) }
-                }
-            }
-            lastTime = t
-        }
-
         /** 组时间仅作为轨道采样参数。通知只消费已提交的展开共享时间 (previous, now]。 */
-        private fun checkSharedTime(anim: AnimInstance) {
+        override fun check(anim: AnimInstance) {
             val now = anim.time
             if (!now.isFinite()) return
             val previous = cursor
@@ -64,7 +43,10 @@ sealed class AnimNotify(val id: String) {
             if (time !in 0f..length || length < Math.ulp(now)) return
             val before = floor((previous.toDouble() - time) / length)
             val after = floor((now.toDouble() - time) / length)
-            repeat((after - before).toInt()) { handlers.forEach { it(this, anim) } }
+            // 跳时跨越大量循环时合并同一标记，避免外部表达式在主线程触发无界补播。
+            val crossings = after - before
+            if (crossings > 64) handlers.forEach { it(this, anim) }
+            else repeat(crossings.toInt()) { handlers.forEach { it(this, anim) } }
         }
     }
 
@@ -74,6 +56,7 @@ sealed class AnimNotify(val id: String) {
         private val endHandlers   = mutableListOf<State.(AnimInstance) -> Unit>()
         internal var entered = false
         internal var exited = false
+        private var cursor = 0f
         fun onEnter(handler: State.(AnimInstance) -> Unit) {
             beginHandlers.add(handler)
         }
@@ -85,16 +68,22 @@ sealed class AnimNotify(val id: String) {
         }
 
         override fun seek(anim: AnimInstance) {
+            cursor = anim.time
             entered = anim.typedTime in start..end
             exited = false
         }
 
         override fun check(anim: AnimInstance) {
+            if (anim.time < cursor) {
+                seek(anim)
+                return
+            }
+            cursor = anim.time
             val t = anim.typedTime
             val inRange = t in start..end
 
             if (inRange) {
-                if (!entered) {
+                if (!entered || exited) {
                     entered = true
                     exited = false
                     beginHandlers.forEach { it(this, anim) }

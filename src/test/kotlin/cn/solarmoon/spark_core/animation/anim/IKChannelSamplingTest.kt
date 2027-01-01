@@ -64,6 +64,21 @@ class IKChannelSamplingTest {
     }
 
     @Test
+    fun animationClockAndMultiKeyTracksRoundTripTogether() {
+        for (clock in listOf("1.5", "\"q.anim_time + q.delta_time\"")) {
+            val json = JsonParser.parseString("""
+                {"animation_length":2,"anim_time_update":$clock,"bones":{
+                  "arm":{"rotation":{"0":[0,0,0],"1.5":[1,2,3]}},
+                  "head":{"position":{"0":{"pre":[1,2,3],"post":[2,3,4]}}}}}
+            """)
+            val value = OAnimation.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow()
+            checkRoundTrip(value, OAnimation.CODEC, OAnimation.STREAM_CODEC)
+            val encoded = OAnimation.CODEC.encodeStart(JsonOps.INSTANCE, value).getOrThrow().asJsonObject
+            assertEquals(json.asJsonObject["anim_time_update"], encoded["anim_time_update"])
+        }
+    }
+
+    @Test
     fun animationCodecsPreserveExpressionsSplitKeysAndLegacyTimelineTogether() {
         val json = JsonParser.parseString("""
             {"animation_length":1,"loop":true,
