@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.api.physicsLevel
 import cn.solarmoon.spark_core.api.isChunkTerrainReady
 import cn.solarmoon.spark_core.api.scheduleChunkLoad
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
+import cn.solarmoon.spark_core.physics.body.ManifoldPoint
 import cn.solarmoon.spark_core.physics.body.onCollideSolved
 import cn.solarmoon.spark_core.physics.body.onPostPhysicsTick
 import cn.solarmoon.spark_core.physics.body.owner
@@ -81,14 +82,18 @@ object SparkMovingPlatformGameTest {
                 var replayed = false
                 var wallSupported = false
                 // PRE 任务中给已经入世的球注册，首步没有任何移动接触面。
-                val once = ball.onCollideSolved { calls++ }
+                lateinit var once: cn.solarmoon.spark_core.util.Subscription
+                once = ball.onCollideSolved {
+                    calls++
+                    physics.submitImmediateTask(PPhase.POST) { once.dispose() }
+                }
                 ball.onCollideSolved { event ->
                     if (!ball.isActive) replayed = true
-                    val point = event.o2Point
-                    val normal = point.getNormalWorld()
+                    val point = event.otherPoint
+                    val normal = event.getNormalOnSelf()
                     if (event.o2.owner is PhysicsChunkSection && normal.y > 0.99f) {
                         if (steps < 2) ground += point.appliedImpulse
-                        if (steps == 0) readOnly = runCatching { point.setDistance(point.distance) }
+                        if (steps == 0) readOnly = runCatching { (point as ManifoldPoint).setDistance(point.distance) }
                             .exceptionOrNull() is IllegalStateException
                     }
                     if (event.o2 === wall.body && normal.x < -0.99f) side += point.appliedImpulse
@@ -102,7 +107,6 @@ object SparkMovingPlatformGameTest {
                 }
                 // 与平台采样相同，在 Bullet 保存运动学状态后的 PRE 写入侧壁位姿和速度。
                 physics.submitDelayedTask(PPhase.PRE, 1) {
-                    once.dispose()
                     wall.move(frame, frame)
                     physics.world.attachBody(wall.body)
                     ball.setLinearVelocityDp(Vec3d(1.0, -1.0, 0.0))
@@ -171,6 +175,11 @@ object SparkMovingPlatformGameTest {
             check(!MovingPlatforms.isAvailable()) { "无平台环境意外挂载了适配器" }
         }
         if (!MovingPlatforms.isAvailable()) {
+            val bounds = net.minecraft.world.phys.AABB.ofSize(top, 4.0, 4.0, 4.0)
+            val ticket = MovingPlatforms.prepareTerrain(level, bounds, 10)
+            check(ticket.isReady())
+            ticket.release()
+            check(!ticket.isReady() && !ticket.renew(10))
             check(MovingPlatforms.toWorld(level, local) === local)
             check(MovingPlatforms.frameAt(level, block) == null)
             check(MovingPlatforms.clip(level, start, end) == null)
@@ -211,18 +220,23 @@ object SparkMovingPlatformGameTest {
             var located = false
             var normalImpulse = 0.0
             var oppositeImpulse = 0.0
+            val ballImpulse = Vector3f()
+            val deckImpulse = Vector3f()
+            val scratch = Vector3f()
             deck.body.onCollideSolved { event ->
                 if (event.o1 === deck.body && event.o2 === ball) {
-                    val point = event.o1Point
-                    oppositeImpulse += point.appliedImpulse
+                    val point = event.selfPoint
+                    oppositeImpulse += event.normalImpulse
+                    deckImpulse.addLocal(event.getImpulseOnSelf(scratch))
                     // 关闭自动反馈的环境使用独立累加器校验反作用方向。
-                    simulated?.read(deck, ball, point.index == 0, point.id, reactions)
+                    simulated?.read(deck, ball, point.index == 0, point.nativeId, reactions)
                 }
             }
             ball.onCollideSolved { event ->
-                val surface = MovingPlatforms.surfaceOf(event.o2) ?: return@onCollideSolved
-                val point = event.o2Point
-                normalImpulse += point.appliedImpulse
+                val surface = event.otherSurface ?: return@onCollideSolved
+                val point = event.otherPoint
+                normalImpulse += event.normalImpulse
+                ballImpulse.addLocal(event.getImpulseOnSelf(scratch))
                 if (event.o1 === ball && surface === deck && point.appliedImpulse > 0f &&
                     surface.contactBlock(point) == block && surface.stateAt(point)?.block === Blocks.IRON_BLOCK) {
                     located = true
@@ -234,6 +248,11 @@ object SparkMovingPlatformGameTest {
                 try {
                     val contacts = checkNotNull(physics.platformContacts)
                     check(MovingPlatforms.surfaceOf(ball) == null)
+                    val area = net.minecraft.world.phys.AABB.ofSize(top, 0.25, 0.25, 0.25)
+                    check(MovingPlatforms.surfacesIn(physics, area).single() === deck)
+                    check(deck.collisionTop(local.x, block.y, local.z) == local.y)
+                    check(deck.collisionTop(local.x, block.y - 1, local.z) == local.y - 1.0)
+                    check(deck.collisionTop(Double.NaN, block.y, local.z).isNaN())
                     check(normalImpulse > 0.0 && normalImpulse == oppositeImpulse) { "甲板与球体收到的法向冲量不一致" }
                     check(MovingPlatforms.support(physics, ball) === frame) { "统一支撑查询未识别平台" }
                     check(located) { "平台侧流形点未解析到承托铁块" }
@@ -247,6 +266,12 @@ object SparkMovingPlatformGameTest {
                         "甲板速度或反作用方向异常，球速 $speed，平台冲量 ${impulse.linear}"
                     }
                     check(kotlin.math.abs(speed.x + impulse.linear.x) < 1e-4)
+                    check(ballImpulse.add(deckImpulse).lengthSquared() < 1e-8f) { "同一点两侧的完整冲量没有抵消" }
+                    check(kotlin.math.abs(ballImpulse.x - speed.x) < 1e-4 &&
+                        kotlin.math.abs(ballImpulse.y - speed.y - 1.0) < 1e-4 &&
+                        kotlin.math.abs(ballImpulse.z - speed.z) < 1e-4) {
+                        "订阅方冲量与质量为 1 kg 的球体实测动量变化不符 $ballImpulse $speed"
+                    }
                     check(deck.stateAt(deck.contactBlock(top, hit.normal))?.block === Blocks.IRON_BLOCK)
                     check(deck.getPhysicsBody("moving_terrain") === deck.body && deck.body.isKinematic)
                     deck.move(frame.interpolate(frame, 0.5), frame)

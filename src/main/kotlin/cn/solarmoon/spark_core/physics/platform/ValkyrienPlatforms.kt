@@ -32,9 +32,11 @@ private object ValkyrienPlatforms : PlatformSource {
     override fun at(level: Level, x: Int, z: Int): PlatformView? = level.getLoadedShipManagingPos(x, z)?.view(level)
 
     /** 主线程通过加载表核实空间索引命中的舰船，跳过未加载的船厂数据。 */
-    override fun intersecting(level: Level, bounds: AABB): Iterable<PlatformView> {
+    override fun intersecting(level: Level, bounds: AABB, strict: Boolean): Iterable<PlatformView> {
         val loaded = level.shipWorld?.loadedShips ?: return emptyList()
-        return level.getShipsIntersecting(bounds).mapNotNull { MovingPlatforms.guarded { loaded.getById(it.id)?.view(level) } }
+        return level.getShipsIntersecting(bounds).mapNotNull {
+            if (strict) loaded.getById(it.id)?.view(level) else MovingPlatforms.guarded { loaded.getById(it.id)?.view(level) }
+        }
     }
 
     /** 主线程复制舰船姿态、速度及反馈资格。静态船保留区块查询和碰撞支撑。 */
@@ -50,6 +52,10 @@ private object ValkyrienPlatforms : PlatformSource {
             if (level.getLoadedShipManagingPos(x, z)?.id != id) null else level.chunkSource.getChunkNow(x, z)
         }
     }
+
+    /** 主线程在船厂区块尚未加载时核实 VS 记录的船体占用范围。 */
+    override fun isActiveChunk(view: PlatformView, x: Int, z: Int): Boolean =
+        (view.instance as LoadedShip).activeChunksSet.contains(x, z)
 
     /** 主线程用船厂局部空气格查询 VS 连通性，未知状态按外界水体处理。 */
     override fun sealed(level: Level, pos: BlockPos): Boolean {

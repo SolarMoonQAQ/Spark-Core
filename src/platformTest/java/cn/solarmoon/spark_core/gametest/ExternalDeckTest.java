@@ -6,6 +6,8 @@ import cn.solarmoon.spark_core.physics.body.PhysicsBodyExtensionKt;
 import cn.solarmoon.spark_core.physics.platform.MovingPlatforms;
 import cn.solarmoon.spark_core.physics.platform.PlatformContacts;
 import cn.solarmoon.spark_core.physics.platform.PlatformHit;
+import cn.solarmoon.spark_core.physics.platform.PlatformSurface;
+import cn.solarmoon.spark_core.physics.platform.PlatformTerrainTicket;
 import cn.solarmoon.spark_core.physics.platform.PlatformReactions;
 import cn.solarmoon.spark_core.physics.terrain.BlockPhysicsData;
 import cn.solarmoon.spark_core.util.PPhase;
@@ -17,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.gametest.GameTestHolder;
@@ -26,6 +29,125 @@ import org.valkyrienskies.mod.common.util.IEntityDraggingInformationProvider;
 @GameTestHolder("spark_core")
 @PrefixGameTestTemplate(false)
 public final class ExternalDeckTest {
+    /**
+     * 主线程在无载具时预约横跨多个存储节的甲板，物理线程验证前方台阶和非半格形状。
+     * @param helper 隔离的测试世界
+     */
+    @GameTest(template = "empty_platform", batch = "sparkPreparedDeck", timeoutTicks = 180)
+    public static void preparedDeck(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var anchor = new BlockPos(104, 48, 8);
+        var center = Vec3.atCenterOf(anchor);
+        var bounds = AABB.ofSize(center, 22, 6, 4);
+        var blocks = new java.util.ArrayList<BlockPos>();
+        for (int dx = -9; dx <= 9; dx++) {
+            var pos = anchor.east(dx);
+            level.getChunkAt(pos);
+            level.setBlockAndUpdate(pos.below(), Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(pos, Blocks.IRON_BLOCK.defaultBlockState());
+            blocks.add(pos);
+        }
+        var stairs = anchor.east(9).above();
+        var rod = anchor.west(9).above();
+        level.setBlockAndUpdate(stairs, Blocks.OAK_STAIRS.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.StairBlock.FACING, Direction.EAST));
+        level.setBlockAndUpdate(rod, Blocks.END_ROD.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.EndRodBlock.FACING, Direction.EAST));
+        blocks.add(stairs);
+        blocks.add(rod);
+        var ship = org.valkyrienskies.mod.common.assembly.ShipAssembler.assembleToShip(level, java.util.Set.copyOf(blocks), 1.0);
+        ship.setStatic(true);
+        ship.getActiveChunksSet().forEach((x, z) -> {
+            var pos = new net.minecraft.world.level.ChunkPos(x, z);
+            level.getChunkSource().addRegionTicket(net.minecraft.server.level.TicketType.PORTAL, pos, 2, pos.getMiddleBlockPosition(48));
+            level.getChunk(x, z);
+        });
+        var p = ship.getWorldToShip().transformPosition(new org.joml.Vector3d(center.x, center.y, center.z));
+        var local = BlockPos.containing(p.x, p.y, p.z);
+        var east = local.east(9).above();
+        var west = local.west(9).above();
+        var checked = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<kotlin.Unit>>();
+        var tickets = new PlatformTerrainTicket[2];
+        var start = new long[1];
+        Runnable verify = () -> {
+            try {
+                checked.get().join();
+            } catch (java.util.concurrent.CompletionException error) {
+                helper.fail(error.getCause().toString());
+            }
+        };
+        helper.startSequence().thenWaitUntil(() -> {
+            var frame = MovingPlatforms.frameAt(level, local);
+            helper.assertTrue(frame != null && frame.stateAt(level, east) != null && frame.stateAt(level, west) != null,
+                    "等待甲板两端的存储区块");
+        }).thenExecute(() -> {
+            start[0] = level.getGameTime();
+            tickets[0] = MovingPlatforms.prepareTerrain(level, bounds, 20);
+            tickets[1] = MovingPlatforms.prepareTerrain(level, bounds.move(1e-12, 0, 0), 80);
+            helper.assertTrue(!tickets[0].isReady(), "预约不能在首次采样前报告就绪");
+        }).thenWaitUntil(() -> helper.assertTrue(tickets[0].isReady(), "等待甲板预热"))
+          .thenExecute(() -> {
+            var frame = MovingPlatforms.frameAt(level, local);
+            helper.assertTrue(frame != null && tickets[0].renew(1) && tickets[0].isReady(), "短期续约应保留就绪状态");
+            helper.assertTrue(tickets[1].isReady(), "重叠预约未共用挂载结果");
+            tickets[1].release();
+            tickets[1].release();
+            helper.assertTrue(!tickets[1].isReady() && tickets[0].isReady(), "释放一张预约影响其他调用者");
+            checked.set(physics.submitImmediateTaskFuture(PPhase.PRE, () -> {
+                var result = new java.util.ArrayList<PlatformSurface>();
+                MovingPlatforms.surfacesIn(physics, bounds, result);
+                if (result.size() != 1 || !frame.samePlatform(result.get(0).getFrame())) {
+                    throw new IllegalStateException("物理范围查询未按平台去重 " + result);
+                }
+                var surface = result.get(0);
+                var rodState = surface.stateAt(west);
+                if (surface.stateAt(east) != Blocks.OAK_STAIRS.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.StairBlock.FACING, Direction.EAST)
+                        || rodState == null || !rodState.is(Blocks.END_ROD)) {
+                    throw new IllegalStateException("跨节查询未取得两端的方块");
+                }
+                int y = east.getY();
+                if (surface.collisionTop(east.getX() + 0.25, y, east.getZ() + 0.25) != y + 0.5
+                        || surface.collisionTop(east.getX() + 0.75, y, east.getZ() + 0.25) != y + 1.0
+                        || surface.collisionTop(west.getX() + 0.1, y, west.getZ() + 0.5) != y + 0.625
+                        || !Double.isNaN(surface.collisionTop(west.getX() + 0.5, y, west.getZ() + 0.1))
+                        || !Double.isNaN(surface.collisionTop(east.getX() + 0.75, y + 1, east.getZ() + 0.25))) {
+                    throw new IllegalStateException("阶梯或水平末地烛的格内采样错误");
+                }
+                MovingPlatforms.surfacesIn(physics, bounds.move(0, 15, 0), result);
+                if (!result.isEmpty()) throw new IllegalStateException("范围外仍返回平台");
+                return kotlin.Unit.INSTANCE;
+            }));
+          }).thenWaitUntil(() -> helper.assertTrue(checked.get().isDone(), "等待跨节采样"))
+          .thenExecute(verify)
+          .thenExecute(() -> {
+              level.setBlockAndUpdate(east, Blocks.OAK_SLAB.defaultBlockState());
+              MovingPlatforms.invalidate(level, east);
+              helper.assertTrue(!tickets[0].isReady(), "脏节应等待重挂载");
+          }).thenWaitUntil(() -> helper.assertTrue(tickets[0].isReady(), "等待脏节重新挂载"))
+          .thenExecute(() -> checked.set(physics.submitImmediateTaskFuture(PPhase.PRE, () -> {
+              var result = MovingPlatforms.surfacesIn(physics, bounds);
+              if (result.size() != 1 || result.get(0).collisionTop(
+                      east.getX() + 0.75, east.getY(), east.getZ() + 0.25) != east.getY() + 0.5) {
+                  throw new IllegalStateException("半砖换形后读取到错误的顶高");
+              }
+              return kotlin.Unit.INSTANCE;
+          }))).thenWaitUntil(() -> helper.assertTrue(checked.get().isDone(), "等待半砖采样"))
+          .thenExecute(verify)
+          .thenWaitUntil(() -> helper.assertTrue(tickets[0].isExpired(), "等待预约按游戏刻到期"))
+          .thenExecute(() -> helper.assertTrue(level.getGameTime() - start[0] == 21 && !tickets[0].isReady()
+                  && !tickets[0].renew(5), "预约期限或失效语义错误"))
+          .thenExecuteAfter(2, () -> checked.set(physics.submitImmediateTaskFuture(PPhase.PRE, () -> {
+              if (!MovingPlatforms.surfacesIn(physics, bounds).isEmpty()) {
+                  throw new IllegalStateException("预约到期后无载具的甲板应离场");
+              }
+              return kotlin.Unit.INSTANCE;
+          }))).thenWaitUntil(() -> helper.assertTrue(checked.get().isDone(), "等待甲板离场"))
+          .thenExecute(verify)
+          .thenSucceed();
+    }
+
     /**
      * 服务端主线程装配铁块并检查存储坐标，物理线程验证动态球体获得该甲板的支撑。
      *
@@ -99,12 +221,11 @@ public final class ExternalDeckTest {
                 var contacts = new PlatformContacts();
                 var feedback = new PlatformReactions();
                 PhysicsBodyExtensionKt.onCollideSolved(ball, event -> {
-                    var surface = MovingPlatforms.surfaceOf(event.getO2());
+                    var surface = event.getOtherSurface();
                     if (surface != null && frame.samePlatform(surface.getFrame())) {
-                        var point = event.getO2Point();
-                        contacts.read(surface, ball, point.getIndex() == 0, point.getId(), feedback);
+                        var point = event.getOtherPoint();
+                        contacts.read(surface, ball, point.getIndex() == 0, ((cn.solarmoon.spark_core.physics.body.ManifoldPoint) point).getId(), feedback);
                     }
-                    return kotlin.Unit.INSTANCE;
                 });
                 PhysicsBodyExtensionKt.onPostPhysicsTick(ball, event -> {
                     var support = MovingPlatforms.support(physics, ball);

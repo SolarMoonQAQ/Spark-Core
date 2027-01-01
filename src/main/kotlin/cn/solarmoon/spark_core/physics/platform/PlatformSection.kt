@@ -11,6 +11,7 @@ import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
 import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.server.level.ServerLevel
@@ -18,27 +19,34 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunkSection
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.VoxelShape
+import java.util.IdentityHashMap
+import kotlin.math.floor
 
 /** 主线程冻结的碰撞几何。完整方块与半格形状复用地形合并器，复杂形状按实际存储位置求值。 */
 internal class PlatformGeometry(
     val id: String, val pos: SectionPos, level: ServerLevel, section: LevelChunkSection, merger: BlockMerger
 ) {
     private val states = arrayOfNulls<BlockState>(4096)
-    private val pieces = ArrayList<AABB>()
+    private var complex: Int2ObjectOpenHashMap<List<AABB>>? = null
+    private var columns: IntArray? = null
     private val merged: List<BlockMerger.MergedBox>
     val center = Vec3(pos.minBlockX() + 8.0, pos.minBlockY() + 8.0, pos.minBlockZ() + 8.0)
-    val empty get() = merged.isEmpty() && pieces.isEmpty()
+    val empty get() = merged.isEmpty() && complex == null
 
     init {
         val cursor = BlockPos.MutableBlockPos()
-        /** 主线程将依赖邻块或方块实体的形状冻结为相对节中心的子盒。 */
+        var pieces: IdentityHashMap<VoxelShape, List<AABB>>? = null
+        /** 主线程按存储位置冻结依赖邻块或方块实体的形状，建形和顶高查询共用。 */
         fun capture(x: Int, y: Int, z: Int, state: BlockState) {
             cursor.set(pos.minBlockX() + x, pos.minBlockY() + y, pos.minBlockZ() + z)
-            state.getCollisionShape(level, cursor).forAllBoxes { a, b, c, d, e, f ->
-                if (d > a && e > b && f > c) {
-                    pieces.add(AABB(x + a - 8, y + b - 8, z + c - 8, x + d - 8, y + e - 8, z + f - 8))
-                }
-            }
+            val shape = state.getCollisionShape(level, cursor)
+            if (shape.isEmpty) return
+            val cache = pieces ?: IdentityHashMap<VoxelShape, List<AABB>>().also { pieces = it }
+            val boxes = cache.getOrPut(shape) { shape.collisionBoxes() }
+            if (boxes.isEmpty()) return
+            val shapes = complex ?: Int2ObjectOpenHashMap<List<AABB>>().also { complex = it }
+            shapes.put(x + (y shl 4) + (z shl 8), boxes)
         }
         val masks = VoxelCarveCollector.copySectionCollisionHalfMasks(level, pos)
         val result = merger.mergeSection(masks) { x, y, z ->
@@ -54,6 +62,8 @@ internal class PlatformGeometry(
         for (entry in result.complexBlocks) capture(entry.x, entry.y, entry.z, entry.state)
     }
 
+    /** 物理线程挂载本版几何后发布，主线程预约只读取此标记。 */
+    @Volatile var installed = false
     private var scanStart = 0
 
     /**
@@ -71,22 +81,60 @@ internal class PlatformGeometry(
         return true
     }
 
-    /** 物理线程按存储坐标查快照。超出本节或空气返回 null。 */
-    fun stateAt(block: BlockPos): BlockState? {
-        if (SectionPos.of(block) != pos) return null
-        return states[(block.x and 15) + ((block.y and 15) shl 4) + ((block.z and 15) shl 8)]
+    /** 物理线程按已定位的节读取方块快照，空气返回 null。 */
+    fun stateAt(block: BlockPos): BlockState? =
+        states[(block.x and 15) + ((block.y and 15) shl 4) + ((block.z and 15) shl 8)]
+
+    /**
+     * 物理线程首次查询时将半格合并盒投影到 32×32 列，每列一个整数，低位对应节底。
+     * 只取目标方块的两层，避免竖向合并把上方方块的顶高算到当前方块。
+     */
+    fun collisionTop(x: Int, y: Int, z: Int, dx: Double, dz: Double): Double {
+        val lx = x and 15
+        val ly = y and 15
+        val lz = z and 15
+        val index = lx + (ly shl 4) + (lz shl 8)
+        if (states[index] == null) return Double.NaN
+        complex?.get(index)?.let { return it.collisionTop(dx, y, dz) }
+        if (merged.isEmpty()) return Double.NaN
+        val grid = columns ?: IntArray(32 * 32).also { data ->
+            for (box in merged) {
+                val bits = (-1 shl box.minHy) and (-1 ushr (32 - box.maxHy))
+                for (hz in box.minHz until box.maxHz) for (hx in box.minHx until box.maxHx) {
+                    val column = hx + (hz shl 5)
+                    data[column] = data[column] or bits
+                }
+            }
+            columns = data
+        }
+        val hx = (lx shl 1) + if (dx >= 0.5) 1 else 0
+        val hz = (lz shl 1) + if (dz >= 0.5) 1 else 0
+        return when ((grid[hx + (hz shl 5)] ushr (ly shl 1)) and 3) {
+            0 -> Double.NaN
+            1 -> y + 0.5
+            else -> y + 1.0
+        }
     }
 
     /** 物理线程按节中心组装非空碰撞形状，子盒共享所属维度的形状池。 */
     fun shape(manager: BlockShapeManager): CompoundCollisionShape {
-        val result = CompoundCollisionShape(merged.size + pieces.size)
+        val result = CompoundCollisionShape(merged.size + (complex?.size ?: 0))
         for (box in merged) {
             result.addChildShape(box.toCollisionShape(manager), box.centerX, box.centerY, box.centerZ)
         }
-        for (box in pieces) {
-            val child = manager.getOrCreateBoxShape(box.xsize.toFloat() / 2, box.ysize.toFloat() / 2, box.zsize.toFloat() / 2)
-            val p = box.center
-            result.addChildShape(child, p.x.toFloat(), p.y.toFloat(), p.z.toFloat())
+        val shapes = complex ?: return result
+        for (entry in shapes.int2ObjectEntrySet()) {
+            val key = entry.intKey
+            val x = (key and 15) - 8
+            val y = ((key shr 4) and 15) - 8
+            val z = (key shr 8) - 8
+            val pieces = entry.value
+            for (i in pieces.indices) {
+                val box = pieces[i]
+                val child = manager.getOrCreateBoxShape(box.xsize.toFloat() / 2, box.ysize.toFloat() / 2, box.zsize.toFloat() / 2)
+                result.addChildShape(child, (x + (box.minX + box.maxX) / 2).toFloat(),
+                    (y + (box.minY + box.maxY) / 2).toFloat(), (z + (box.minZ + box.maxZ) / 2).toFloat())
+            }
         }
         return result
     }
@@ -100,7 +148,7 @@ class PlatformSection internal constructor(
     override val physicsLevel: PhysicsLevel,
     @get:JvmSynthetic internal val geometry: PlatformGeometry,
     initial: PlatformFrame
-) : PlatformSurface {
+) : PlatformSurface() {
     override val allPhysicsBodies = mutableMapOf<String, PhysicsCollisionObject>()
     override var frame = initial
         private set
@@ -120,6 +168,10 @@ class PlatformSection internal constructor(
         setEnableSleep(false)
     }
 
+    init {
+        bodyBounds = body.collisionShape.localBounds(geometry.center)
+    }
+
     /**
      * 物理线程在 Bullet 保存运动学状态后先写位姿，再写节中心的线速度和世界角速度。
      * @param pose 当前子步插值快照
@@ -136,6 +188,23 @@ class PlatformSection internal constructor(
         body.setAngularVelocityDp(pose.angularVelocity.toVec3d())
     }
 
-    /** 物理线程查询本节的方块快照，空气或跨节返回 null。 */
-    override fun stateAt(block: BlockPos): BlockState? = geometry.stateAt(block)
+    /** 物理线程优先复用当前节，跨节时按存储坐标定位并核对平台身份。 */
+    private fun geometryAt(x: Int, y: Int, z: Int): PlatformGeometry? {
+        val sx = x shr 4
+        val sy = y shr 4
+        val sz = z shr 4
+        if (sx == sectionPos.x() && sy == sectionPos.y() && sz == sectionPos.z()) return geometry
+        return physicsLevel.platformTerrain?.geometryAt(frame, sx, sy, sz)
+    }
+
+    override fun stateAt(block: BlockPos): BlockState? =
+        geometryAt(block.x, block.y, block.z)?.stateAt(block)
+
+    override fun collisionTop(x: Double, y: Int, z: Double): Double {
+        if (!x.isFinite() || !z.isFinite()) return Double.NaN
+        val bx = floor(x).toInt()
+        val bz = floor(z).toInt()
+        val target = geometryAt(bx, y, bz) ?: return Double.NaN
+        return target.collisionTop(bx, y, bz, x - bx, z - bz)
+    }
 }

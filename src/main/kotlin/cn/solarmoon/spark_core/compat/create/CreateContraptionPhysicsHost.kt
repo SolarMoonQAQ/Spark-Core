@@ -1,7 +1,7 @@
 package cn.solarmoon.spark_core.compat.create
 
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
-import cn.solarmoon.spark_core.physics.body.ManifoldPoint
+import cn.solarmoon.spark_core.physics.body.ReadOnlyManifoldPoint
 import cn.solarmoon.spark_core.physics.body.onPrePhysicsTick
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
@@ -9,6 +9,8 @@ import cn.solarmoon.spark_core.physics.level.PhysicsWorld
 import cn.solarmoon.spark_core.physics.platform.ContraptionView
 import cn.solarmoon.spark_core.physics.platform.PlatformFrame
 import cn.solarmoon.spark_core.physics.platform.PlatformSurface
+import cn.solarmoon.spark_core.physics.platform.collisionTop
+import cn.solarmoon.spark_core.physics.platform.localBounds
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.util.PPhase
 import cn.solarmoon.spark_core.util.Subscription
@@ -117,7 +119,7 @@ internal class CreateContraptionPhysicsHost(
     override val physicsLevel: PhysicsLevel,
     entity: AbstractContraptionEntity,
     val contraption: Contraption
-) : PlatformSurface {
+) : PlatformSurface() {
     val id: UUID = entity.uuid
     private val dimension = physicsLevel.mcLevel.dimension().location().toString()
     private val taskKey = "spark:create:$id"
@@ -135,6 +137,7 @@ internal class CreateContraptionPhysicsHost(
     private var subscription: Subscription? = null
     private var geometry: CreateContraptionShapeBuilder? = null
     private var children: List<BlockPos> = emptyList()
+    private val lookup = BlockPos.MutableBlockPos()
 
     /**
      * 主线程按游戏刻采样装置枢轴和旋转，构造时即提供有效的接触面位姿。
@@ -164,9 +167,12 @@ internal class CreateContraptionPhysicsHost(
         val pose = PlatformFrame.contraption(dimension, id, snapshot.position, snapshot.rotation,
             snapshot.linearVelocity, snapshot.angularVelocityRad)
         physicsLevel.submitDeduplicatedTask(taskKey, PPhase.PRE) {
-            if (!disposed) apply(structure, snapshot)
+            if (!disposed) {
+                apply(structure, snapshot)
+                if (!structure.installed.get()) structure.installed.set(true)
+            }
         }
-        return ContraptionView(pose, entity.boundingBox, structure.states, structure.shapes)
+        return ContraptionView(pose, entity.boundingBox, structure.states, structure.shapes, structure.installed)
     }
 
     /**
@@ -196,6 +202,7 @@ internal class CreateContraptionPhysicsHost(
             detach()
             return
         }
+        bodyBounds = shape.localBounds(frame.localPivot)
         val current = body
         if (current != null) {
             world.replaceContraptionShape(current, shape)
@@ -241,9 +248,18 @@ internal class CreateContraptionPhysicsHost(
     }
 
     /** 物理线程优先按子形状定位，缺少子形状编号时用本子步姿态反算。 */
-    override fun contactBlock(point: ManifoldPoint): BlockPos =
+    override fun contactBlock(point: ReadOnlyManifoldPoint): BlockPos =
         children.getOrNull(point.triangleIndex) ?: super.contactBlock(point)
 
     /** 物理线程按装置局部坐标查询已挂载的结构，未命中返回 null。 */
     override fun stateAt(block: BlockPos): BlockState? = geometry?.states?.get(block)
+
+    /** 物理线程只读已挂载装置的局部形状，复用定位坐标。 */
+    override fun collisionTop(x: Double, y: Int, z: Double): Double {
+        if (!x.isFinite() || !z.isFinite()) return Double.NaN
+        lookup.set(x, y.toDouble(), z)
+        val structure = geometry ?: return Double.NaN
+        val shape = structure.shapes[lookup] ?: return Double.NaN
+        return structure.boxes(shape).collisionTop(x - lookup.x, y, z - lookup.z)
+    }
 }

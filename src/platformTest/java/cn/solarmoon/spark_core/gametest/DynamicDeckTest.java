@@ -54,8 +54,19 @@ public final class DynamicDeckTest {
      */
     @GameTest(template = "empty_platform", batch = "sparkDeckExplosion", timeoutTicks = 180)
     public static void explosionImpulse(GameTestHelper helper) {
+        verifyExplosion(helper, false);
+    }
+
+    /** 主线程保存落船快照，待船已明显下落后由物理线程提交，验证力臂取自作用时刻。 */
+    @GameTest(template = "empty_platform", batch = "sparkQueuedExplosion", timeoutTicks = 220)
+    public static void queuedExplosion(GameTestHelper helper) {
+        verifyExplosion(helper, true);
+    }
+
+    /** 主线程对比即时与异步交付的同一偏心冲量，两者使用相同的速度与转动验收条件。 */
+    private static void verifyExplosion(GameTestHelper helper, boolean queued) {
         var level = helper.getLevel();
-        var anchor = assemble(level, new BlockPos(39, 150, 5), 1);
+        var anchor = assemble(level, new BlockPos(queued ? 71 : 39, 150, 37), 1);
         var ship = (ServerShip) ValkyrienSkies.getShipManagingBlock(level, anchor);
         var sequence = helper.startSequence().thenExecuteAfter(40, () -> {
             var fixed = MovingPlatforms.frameAt(level, anchor);
@@ -77,7 +88,21 @@ public final class DynamicDeckTest {
             helper.assertTrue(!MovingPlatforms.applyImpulseAt(level, frame, point, Vec3.ZERO)
                     && !MovingPlatforms.applyImpulseAt(level, frame, point, new Vec3(Double.NaN, 0, 0)),
                     "无效冲量被接收");
-            helper.assertTrue(MovingPlatforms.applyImpulseAt(level, frame, point, impulse), "动态船未接受爆炸冲量");
+            var submitted = new AtomicBoolean();
+            if (queued) {
+                var physics = SparkLevel.getPhysicsLevel(level);
+                helper.startSequence().thenWaitUntil(() -> {
+                    var live = frame.refresh(level);
+                    helper.assertTrue(live != null && center.y - live.getWorldPivot().y > 0.25, "等待质心离开作用时刻的位置");
+                }).thenExecute(() -> physics.submitImmediateTask(PPhase.POST, () -> {
+                    submitted.set(!MovingPlatforms.submitImpulseAt(level, frame, point, Vec3.ZERO)
+                            && !MovingPlatforms.submitImpulseAt(level, frame, point, new Vec3(Double.NaN, 0, 0))
+                            && MovingPlatforms.submitImpulseAt(level, frame, point, impulse));
+                    return kotlin.Unit.INSTANCE;
+                }));
+            } else {
+                helper.assertTrue(MovingPlatforms.applyImpulseAt(level, frame, point, impulse), "动态船未接受爆炸冲量");
+            }
             helper.startSequence().thenWaitUntil(() -> {
                 var live = frame.refresh(level);
                 helper.assertTrue(live != null && live.getWorldPivot().z - center.z > 0.2,
@@ -87,6 +112,10 @@ public final class DynamicDeckTest {
                 double dv = live.getVelocity().z - frame.getVelocity().z;
                 double spin = live.getAngularVelocity().y;
                 double tilt = live.toWorldDirection(RIGHT).z;
+                if (queued) {
+                    helper.assertTrue(submitted.get() && Math.abs(live.getAngularVelocity().x) < 0.05,
+                            "延迟提交的偏心冲量引入额外横滚 " + live.getAngularVelocity());
+                }
                 helper.assertTrue(Math.abs(dv - 3.0) < 0.3, "显式冲量未全量交付一次，Δv=" + dv);
                 helper.assertTrue(spin < -1.0 && tilt > 0.05 && Math.abs(spin - expectedSpin) < Math.abs(expectedSpin) * 0.1,
                         "偏心爆炸转动异常，ω=" + spin + " 预期=" + expectedSpin + " tilt=" + tilt);
@@ -100,9 +129,22 @@ public final class DynamicDeckTest {
      */
     @GameTest(template = "empty_platform", batch = "sparkDeckTorque", timeoutTicks = 180)
     public static void torqueImpulse(GameTestHelper helper) {
+        verifyTorque(helper, false);
+    }
+
+    /** 物理线程提交纯角冲量与组合冲量，主线程用双船对消重力并核对真实运动。 */
+    @GameTest(template = "empty_platform", batch = "sparkQueuedTorque", timeoutTicks = 200)
+    public static void queuedTorque(GameTestHelper helper) {
+        verifyTorque(helper, true);
+    }
+
+    /** 主线程装配并观测同形双船，分别检查立即交付和物理线程排队交付。 */
+    private static void verifyTorque(GameTestHelper helper, boolean queued) {
         var level = helper.getLevel();
-        var first = assemble(level, new BlockPos(23, 150, 5), 1);
-        var second = assemble(level, new BlockPos(23, 150, 11), 1);
+        // 各批次共享世界。自由落体航线与高速双船的 Z=5、11 隔开，避免异步下落时相撞。
+        int x = queued ? 87 : 23;
+        var first = assemble(level, new BlockPos(x, 150, 53), 1);
+        var second = assemble(level, new BlockPos(x, 150, 59), 1);
         var sequence = helper.startSequence();
         var ship = (ServerShip) ValkyrienSkies.getShipManagingBlock(level, first);
         sequence.thenExecuteAfter(40, () -> {
@@ -127,10 +169,21 @@ public final class DynamicDeckTest {
             helper.assertTrue(!MovingPlatforms.applyTorqueImpulse(level, a, Vec3.ZERO)
                     && !MovingPlatforms.applyImpulse(level, a, RIGHT, invalid)
                     && !MovingPlatforms.applyImpulse(level, a, invalid, angular), "无效冲量被接收");
-            helper.assertTrue(MovingPlatforms.applyTorqueImpulse(level, a, angular), "纯角冲量未被接收");
-            helper.assertTrue(MovingPlatforms.applyImpulse(level, b, RIGHT.scale(3.0 * massKg), angular.scale(-1)),
-                    "组合冲量未被接收");
-            helper.startSequence().thenWaitUntil(() -> {
+            var submitted = new AtomicBoolean();
+            if (queued) {
+                SparkLevel.getPhysicsLevel(level).submitImmediateTask(PPhase.POST, () -> {
+                    submitted.set(!MovingPlatforms.submitTorqueImpulse(level, a, Vec3.ZERO)
+                            && !MovingPlatforms.submitImpulse(level, a, RIGHT, invalid)
+                            && MovingPlatforms.submitTorqueImpulse(level, a, angular)
+                            && MovingPlatforms.submitImpulse(level, b, RIGHT.scale(3.0 * massKg), angular.scale(-1)));
+                    return kotlin.Unit.INSTANCE;
+                });
+            } else {
+                helper.assertTrue(MovingPlatforms.applyTorqueImpulse(level, a, angular), "纯角冲量未被接收");
+                helper.assertTrue(MovingPlatforms.applyImpulse(level, b, RIGHT.scale(3.0 * massKg), angular.scale(-1)),
+                        "组合冲量未被接收");
+            }
+            var checks = helper.startSequence().thenWaitUntil(() -> {
                 var spin = a.refresh(level);
                 var moving = b.refresh(level);
                 helper.assertTrue(spin != null && moving != null && spin.toWorldDirection(RIGHT).z < -0.05
@@ -138,6 +191,7 @@ public final class DynamicDeckTest {
             }).thenExecute(() -> {
                 var spin = a.refresh(level);
                 var moving = b.refresh(level);
+                if (queued) helper.assertTrue(submitted.get(), "物理线程未成功提交完整冲量");
                 var dv = moving.getVelocity().subtract(spin.getVelocity());
                 helper.assertTrue(spin.getVelocity().horizontalDistance() < 1e-4
                         && spin.getWorldPivot().subtract(a.getWorldPivot()).horizontalDistance() < 1e-4,
@@ -146,7 +200,28 @@ public final class DynamicDeckTest {
                 helper.assertTrue(spin.getAngularVelocity().distanceTo(new Vec3(0, 2, 0)) < 0.2
                         && moving.getAngularVelocity().distanceTo(new Vec3(0, -2, 0)) < 0.2,
                         "角冲量交付异常，双船角速度为 " + spin.getAngularVelocity() + " 和 " + moving.getAngularVelocity());
-            }).thenSucceed();
+            });
+            if (queued) {
+                // 船旋转后局部投影大于 256 格，合法的世界范围仍须完成预约。
+                var area = net.minecraft.world.phys.AABB.ofSize(a.getWorldPivot(), 240, 32, 240);
+                var ticket = MovingPlatforms.prepareTerrain(level, area, 100);
+                var found = new AtomicBoolean();
+                checks.thenWaitUntil(() -> {
+                    var live = a.refresh(level);
+                    helper.assertTrue(live != null && area.contains(live.getWorldPivot())
+                            && live.localBounds(area).getXsize() > 256 && ticket.isReady(), "等待旋转大范围预约完成");
+                }).thenExecute(() -> {
+                    var physics = SparkLevel.getPhysicsLevel(level);
+                    physics.submitImmediateTask(PPhase.PRE, () -> {
+                        var surfaces = MovingPlatforms.surfacesIn(physics, area);
+                        found.set(surfaces.stream().filter(s -> a.samePlatform(s.getFrame())).count() == 1
+                                && surfaces.stream().filter(s -> b.samePlatform(s.getFrame())).count() == 1);
+                        return kotlin.Unit.INSTANCE;
+                    });
+                }).thenWaitUntil(() -> helper.assertTrue(found.get(), "未按船去重返回两艘运动中的甲板"))
+                  .thenExecute(ticket::release);
+            }
+            checks.thenSucceed();
         });
     }
 
@@ -244,11 +319,10 @@ public final class DynamicDeckTest {
             body.setLinearVelocityDp(new Vec3d(fast ? 0 : speed.x, speed.y - 8, speed.z));
             // 水平甲板的法向冲量给出竖直动量变化，独立核对 VS 实际接收的总量。
             PhysicsBodyExtensionKt.onCollideSolved(body, ev -> {
-                var surface = MovingPlatforms.surfaceOf(ev.getO2());
+                var surface = ev.getOtherSurface();
                 if (surface != null && a.samePlatform(surface.getFrame())) {
-                    impulse.add(ev.getO1Point().getAppliedImpulse());
+                    impulse.add(ev.getNormalImpulse());
                 }
-                return kotlin.Unit.INSTANCE;
             });
             PhysicsBodyExtensionKt.onPostPhysicsTick(body, ev -> {
                 var support = MovingPlatforms.support(physics, body);

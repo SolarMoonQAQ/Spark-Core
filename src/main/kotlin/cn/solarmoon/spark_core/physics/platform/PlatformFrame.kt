@@ -5,6 +5,7 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
+import org.joml.Matrix4d
 import org.joml.Quaterniond
 import org.joml.Quaterniondc
 import org.joml.Quaternionfc
@@ -65,8 +66,9 @@ class PlatformFrame private constructor(
     internal inline fun <T> readBlock(level: Level, local: BlockPos, read: (PlatformFrame, BlockState) -> T?): T? {
         if (entityId != null) {
             val current = MovingPlatforms.contraptions?.get(level)?.get(entityId) ?: return null
-            if (!samePlatform(current.frame)) return null
-            return read(current.frame, current.states[local] ?: return null)
+            val frame = current.frame ?: return null
+            if (!samePlatform(frame)) return null
+            return read(frame, current.states[local] ?: return null)
         }
         return MovingPlatforms.guarded {
             val x = local.x shr 4
@@ -117,6 +119,15 @@ class PlatformFrame private constructor(
     fun yaw(): Double? {
         val forward = toWorldDirection(Vec3(0.0, 0.0, 1.0))
         return if (forward.horizontalDistanceSqr() < 1e-12) null else Math.toDegrees(atan2(-forward.x, forward.z))
+    }
+
+    /** 物理线程将碰撞体局部包围盒投影到世界空间，输出向量由当前物理空间复用。 */
+    @JvmSynthetic
+    internal fun worldBounds(box: AABB, transform: Matrix4d, min: Vector3d, max: Vector3d) {
+        transform.translation(worldPivot.x, worldPivot.y, worldPivot.z).rotate(orientation).transformAab(
+            box.minX - localPivot.x, box.minY - localPivot.y, box.minZ - localPivot.z,
+            box.maxX - localPivot.x, box.maxY - localPivot.y, box.maxZ - localPivot.z, min, max
+        )
     }
 
     /**

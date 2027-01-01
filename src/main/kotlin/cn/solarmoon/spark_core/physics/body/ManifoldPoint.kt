@@ -4,87 +4,80 @@ import com.jme3.bullet.collision.ManifoldPoints
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
 
-class ManifoldPoint internal constructor(
-    val id: Long,
-    index: Int,
-    private val readOnly: Boolean
+/**
+ * 物理线程在当前接触回调内借用的单侧流形点。法线指向该侧外部。
+ * 两个切向基向量与冲量标量沿用 Bullet 的 A 侧约定，订阅方受力用 Solved.getImpulseOnSelf。
+ */
+open class ReadOnlyManifoldPoint internal constructor(
+    @get:JvmSynthetic internal val nativeId: Long,
+    index: Int
 ) {
-    constructor(id: Long, index: Int) : this(id, index, false)
-
-    // A/B 侧编号与只读标志各占一字节，避免扩大每次接触创建的两个流形点对象。
     private val side = index.toByte()
     val index: Int get() = side.toInt()
 
-    /** 物理线程在求解前可写入流形。求解后写入会污染另一侧的读数和后续步的热启动。 */
-    private val writableId: Long
-        get() {
-            check(!readOnly) { "求解后的接触点只读" }
-            return id
-        }
-
     val appliedImpulse: Float
-        get() = ManifoldPoints.getAppliedImpulse(id)
+        get() = ManifoldPoints.getAppliedImpulse(nativeId)
 
     val appliedImpulseLateral1: Float
-        get() = ManifoldPoints.getAppliedImpulseLateral1(id)
+        get() = ManifoldPoints.getAppliedImpulseLateral1(nativeId)
 
     val appliedImpulseLateral2: Float
-        get() = ManifoldPoints.getAppliedImpulseLateral2(id)
+        get() = ManifoldPoints.getAppliedImpulseLateral2(nativeId)
 
     val combinedFriction: Float
-        get() = ManifoldPoints.getCombinedFriction(id)
+        get() = ManifoldPoints.getCombinedFriction(nativeId)
 
     val combinedRestitution: Float
-        get() = ManifoldPoints.getCombinedRestitution(id)
+        get() = ManifoldPoints.getCombinedRestitution(nativeId)
 
     val combinedRollingFriction: Float
-        get() = ManifoldPoints.getCombinedRollingFriction(id)
+        get() = ManifoldPoints.getCombinedRollingFriction(nativeId)
 
     val combinedSpinningFriction: Float
-        get() = ManifoldPoints.getCombinedSpinningFriction(id)
+        get() = ManifoldPoints.getCombinedSpinningFriction(nativeId)
 
     val contactMotion1: Float
-        get() = ManifoldPoints.getContactMotion1(id)
+        get() = ManifoldPoints.getContactMotion1(nativeId)
 
     val contactMotion2: Float
-        get() = ManifoldPoints.getContactMotion2(id)
+        get() = ManifoldPoints.getContactMotion2(nativeId)
 
     val distance: Float
-        get() = ManifoldPoints.getDistance1(id)
+        get() = ManifoldPoints.getDistance1(nativeId)
 
     val flags: Int
-        get() = ManifoldPoints.getFlags(id)
+        get() = ManifoldPoints.getFlags(nativeId)
 
     val triangleIndex: Int
-        get() = if (index == 0) ManifoldPoints.getIndex0(id) else ManifoldPoints.getIndex1(id)
+        get() = if (index == 0) ManifoldPoints.getIndex0(nativeId) else ManifoldPoints.getIndex1(nativeId)
 
     val partId: Int
-        get() = if (index == 0) ManifoldPoints.getPartId0(id) else ManifoldPoints.getPartId1(id)
+        get() = if (index == 0) ManifoldPoints.getPartId0(nativeId) else ManifoldPoints.getPartId1(nativeId)
 
     val lifeTime: Int
-        get() = ManifoldPoints.getLifeTime(id)
+        get() = ManifoldPoints.getLifeTime(nativeId)
 
     fun getLateralFrictionDir1(storeVector: Vector3f = Vector3f()): Vector3f {
-        ManifoldPoints.getLateralFrictionDir1(id, storeVector)
+        ManifoldPoints.getLateralFrictionDir1(nativeId, storeVector)
         return storeVector
     }
 
     fun getLateralFrictionDir2(storeVector: Vector3f = Vector3f()): Vector3f {
-        ManifoldPoints.getLateralFrictionDir2(id, storeVector)
+        ManifoldPoints.getLateralFrictionDir2(nativeId, storeVector)
         return storeVector
     }
 
     fun getLocalPoint(storeVector: Vector3f = Vector3f()): Vector3f {
         if (index == 0) {
-            ManifoldPoints.getLocalPointA(id, storeVector)
+            ManifoldPoints.getLocalPointA(nativeId, storeVector)
         } else {
-            ManifoldPoints.getLocalPointB(id, storeVector)
+            ManifoldPoints.getLocalPointB(nativeId, storeVector)
         }
         return storeVector
     }
 
     fun getNormalWorld(storeVector: Vector3f = Vector3f()): Vector3f {
-        ManifoldPoints.getNormalWorldOnB(id, storeVector)
+        ManifoldPoints.getNormalWorldOnB(nativeId, storeVector)
         if (index == 0) { //转化为物体A的接触法线
             storeVector.multLocal(-1f)
         }
@@ -93,21 +86,39 @@ class ManifoldPoint internal constructor(
 
     fun getPositionWorld(storeVector: Vector3f = Vector3f()): Vector3f {
         if (index == 0) {
-            ManifoldPoints.getPositionWorldOnA(id, storeVector)
+            ManifoldPoints.getPositionWorldOnA(nativeId, storeVector)
         } else {
-            ManifoldPoints.getPositionWorldOnB(id, storeVector)
+            ManifoldPoints.getPositionWorldOnB(nativeId, storeVector)
         }
         return storeVector
     }
 
     fun getPositionWorldDp(storeVector: Vec3d = Vec3d()): Vec3d {
         if (index == 0) {
-            ManifoldPoints.getPositionWorldOnADp(id, storeVector)
+            ManifoldPoints.getPositionWorldOnADp(nativeId, storeVector)
         } else {
-            ManifoldPoints.getPositionWorldOnBDp(id, storeVector)
+            ManifoldPoints.getPositionWorldOnBDp(nativeId, storeVector)
         }
         return storeVector
     }
+}
+
+/** 物理线程的求解前接触点。求解后即使强制转型也禁止写入。 */
+class ManifoldPoint internal constructor(
+    id: Long,
+    index: Int,
+    private val readOnly: Boolean
+) : ReadOnlyManifoldPoint(id, index) {
+    constructor(id: Long, index: Int) : this(id, index, false)
+
+    val id: Long get() = nativeId
+
+    /** 物理线程在求解前可写入流形。求解后写入会污染另一侧的读数和后续步的热启动。 */
+    private val writableId: Long
+        get() {
+            check(!readOnly) { "求解后的接触点只读" }
+            return id
+        }
 
     fun setAppliedImpulse(impulse: Float) {
         ManifoldPoints.setAppliedImpulse(writableId, impulse)

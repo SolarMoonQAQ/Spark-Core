@@ -45,6 +45,7 @@ public final class CreateDeckTest {
                 .setValue(BlockStateProperties.FACING, Direction.UP));
         level.setBlockAndUpdate(base.above(), Blocks.SLIME_BLOCK.defaultBlockState());
         level.setBlockAndUpdate(base.above().east(), Blocks.IRON_BLOCK.defaultBlockState());
+        level.setBlockAndUpdate(base.above().west(), Blocks.OAK_SLAB.defaultBlockState());
         helper.runAfterDelay(4, () -> assemble(helper, base));
     }
 
@@ -65,6 +66,8 @@ public final class CreateDeckTest {
         helper.assertTrue(entity != null && level.isEmptyBlock(base.above().east()), "机械轴承未装配偏心铁块");
         var initial = MovingPlatforms.frameOf(entity);
         helper.assertTrue(initial != null && entity.getUUID().equals(initial.getEntityId()), "入场时应能查询装置");
+        var bounds = AABB.ofSize(Vec3.atCenterOf(base.above()), 6, 4, 6);
+        var ticket = MovingPlatforms.prepareTerrain(level, bounds, 200);
         var rotating = new AtomicBoolean();
         bearing.setAngle(90);
         for (int tick = 1; tick <= 4; ++tick) {
@@ -99,6 +102,8 @@ public final class CreateDeckTest {
                     && hit.getLocation().distanceTo(center.add(0, 0.5, 0)) < 1e-5, "装置局部命中不符");
             helper.assertTrue(MovingPlatforms.clip(level, from, to, state -> state.is(Blocks.IRON_BLOCK)) == null,
                     "过滤器应跳过装置上的铁块");
+            helper.assertTrue(!MovingPlatforms.submitImpulseAt(level, frame, center, new Vec3(0, 1, 0)),
+                    "运动学装置不能接受异步冲量");
             var solved = new AtomicBoolean();
             physics.submitImmediateTask(PPhase.PRE, () -> {
                 var ball = new PhysicsRigidBody(new SphereCollisionShape(0.25f), 1f);
@@ -107,13 +112,12 @@ public final class CreateDeckTest {
                 ball.setPhysicsLocationDp(new Vec3d(center.x, center.y + 0.83, center.z));
                 var matched = new boolean[1];
                 PhysicsBodyExtensionKt.onCollideSolved(ball, event -> {
-                    var surface = MovingPlatforms.surfaceOf(event.getO2());
-                    var point = event.getO2Point();
-                    if (surface != null && frame.samePlatform(surface.getFrame()) && point.getAppliedImpulse() > 0
+                    var surface = event.getOtherSurface();
+                    var point = event.getOtherPoint();
+                    if (surface != null && frame.samePlatform(surface.getFrame()) && event.getNormalImpulse() > 0
                             && local.equals(surface.contactBlock(point)) && hit.getState() == surface.stateAt(point)) {
                         matched[0] = true;
                     }
-                    return kotlin.Unit.INSTANCE;
                 });
                 PhysicsBodyExtensionKt.onPostPhysicsTick(ball, event -> {
                     if (!matched[0]) return kotlin.Unit.INSTANCE;
@@ -124,6 +128,12 @@ public final class CreateDeckTest {
                     long decks = world.getRigidBodyList().stream().map(MovingPlatforms::surfaceOf)
                             .filter(surface -> surface != null && frame.samePlatform(surface.getFrame())).count();
                     if (decks != 1) return kotlin.Unit.INSTANCE;
+                    var nearby = MovingPlatforms.surfacesIn(physics, AABB.ofSize(center, 0.2, 0.2, 0.2));
+                    if (nearby.size() != 1 || !nearby.get(0).getFrame().samePlatform(frame)
+                            || nearby.get(0).collisionTop(1.5, 0, 0.5) != 1.0
+                            || nearby.get(0).collisionTop(-1e-17, 0, 0.5) != 0.5
+                            || nearby.get(0).collisionTop(0.0, 0, 0.5) != 1.0
+                            || !Double.isNaN(nearby.get(0).collisionTop(1.5, 1, 0.5))) return kotlin.Unit.INSTANCE;
                     physics.submitImmediateTask(PPhase.POST, () -> {
                         world.detachBody(ball);
                         solved.set(MovingPlatforms.support(physics, ball) == null);
@@ -136,19 +146,23 @@ public final class CreateDeckTest {
             });
             helper.startSequence().thenWaitUntil(() -> helper.assertTrue(solved.get(), "等待装置承托和接触方块"))
                     .thenExecute(() -> {
+                helper.assertTrue(ticket.isReady(), "已承托的装置应就绪");
                 var structure = entity.getContraption();
                 if (structure.getBlocks().get(local).state().is(Blocks.IRON_BLOCK)) {
                     structure.getBlocks().put(local, new StructureTemplate.StructureBlockInfo(
                             local, Blocks.GOLD_BLOCK.defaultBlockState(), null));
                     structure.invalidateColliders();
                     if (hit.resolve(level) != null) throw new IllegalStateException("装置失效后应立即拒绝已保存的命中");
+                    helper.assertTrue(!ticket.isReady(), "装置换形期间应等待重挂载");
                 }
             }).thenWaitUntil(() -> {
                 helper.assertTrue(hit.resolve(level) == null, "结构更新应使保存的命中失效");
                 var updated = MovingPlatforms.clip(level, from, to);
                 helper.assertTrue(updated != null && updated.getState().is(Blocks.GOLD_BLOCK), "装置几何未刷新");
+                helper.assertTrue(ticket.isReady(), "等待更新后的装置结构挂载");
             }).thenExecute(() -> {
                 var updated = MovingPlatforms.clip(level, from, to);
+                ticket.release();
                 bearing.disassemble();
                 helper.assertTrue(initial.refresh(level) == null && updated.resolve(level) == null
                         && MovingPlatforms.clip(level, from, to) == null, "拆卸后残留装置");

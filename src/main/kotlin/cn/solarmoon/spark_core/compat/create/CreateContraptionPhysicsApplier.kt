@@ -28,7 +28,8 @@ object CreateContraptionPhysicsApplier {
         val host = hosts[entity.level()]?.get(entity.uuid) ?: return
         if (host.contraption !== contraption) return
         host.invalidateShape()
-        views[host.physicsLevel.mcLevel]?.remove(host.id)
+        // 撤销逻辑查询，保留包围盒供主线程在换形期间判断地形尚未就绪。
+        views[host.physicsLevel.mcLevel]?.get(host.id)?.frame = null
     }
 
     /** 主线程在实体入场时采集可用的装置，尚未收到结构时等待实体更新。 */

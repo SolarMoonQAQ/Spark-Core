@@ -1,16 +1,26 @@
 package cn.solarmoon.spark_core.compat.create
 
+import cn.solarmoon.spark_core.physics.platform.collisionBoxes
 import cn.solarmoon.spark_core.physics.terrain.BlockShapeManager
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.simibubi.create.content.contraptions.Contraption
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.shapes.VoxelShape
+import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 装置结构快照。主线程一次求出依赖邻块的形状，射线与物理碰撞共享同一组方块。 */
 internal class CreateContraptionShapeBuilder(contraption: Contraption) {
+    /** 同一份装置结构的所有逻辑位姿共享物理挂载结果。 */
+    val installed = AtomicBoolean()
     val states: Map<BlockPos, BlockState>
     val shapes: Map<BlockPos, VoxelShape>
+    private val pieces = IdentityHashMap<VoxelShape, List<AABB>>()
+
+    /** 物理线程按形状实例共用格内子盒，材质更新可能沿用现有刚体。 */
+    fun boxes(shape: VoxelShape): List<AABB> = pieces.getOrPut(shape) { shape.collisionBoxes() }
 
     init {
         val world = contraption.contraptionWorld
@@ -36,15 +46,16 @@ internal class CreateContraptionShapeBuilder(contraption: Contraption) {
     fun build(manager: BlockShapeManager, children: MutableList<BlockPos>): CompoundCollisionShape {
         val result = CompoundCollisionShape(shapes.size)
         for ((pos, shape) in shapes) {
-            shape.forAllBoxes { x0, y0, z0, x1, y1, z1 ->
-                if (x1 <= x0 || y1 <= y0 || z1 <= z0) return@forAllBoxes
+            val boxes = boxes(shape)
+            for (i in boxes.indices) {
+                val piece = boxes[i]
                 val box = manager.getOrCreateBoxShape(
-                    ((x1 - x0) / 2).toFloat(), ((y1 - y0) / 2).toFloat(), ((z1 - z0) / 2).toFloat()
+                    (piece.xsize / 2).toFloat(), (piece.ysize / 2).toFloat(), (piece.zsize / 2).toFloat()
                 )
                 result.addChildShape(box,
-                    (pos.x + (x0 + x1) / 2 - 0.5).toFloat(),
-                    (pos.y + (y0 + y1) / 2 - 0.5).toFloat(),
-                    (pos.z + (z0 + z1) / 2 - 0.5).toFloat())
+                    (pos.x + (piece.minX + piece.maxX) / 2 - 0.5).toFloat(),
+                    (pos.y + (piece.minY + piece.maxY) / 2 - 0.5).toFloat(),
+                    (pos.z + (piece.minZ + piece.maxZ) / 2 - 0.5).toFloat())
                 children.add(pos)
             }
         }
