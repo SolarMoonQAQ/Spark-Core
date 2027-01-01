@@ -395,4 +395,123 @@ public final class ExternalDeckTest {
                     return kotlin.Unit.INSTANCE;
                 })).thenSucceed();
     }
+
+    /**
+     * 验证 VS2 区块平台微体素闭环：物理线程预测雕刻与同刻 Read-Your-Own-Writes 穿透、主线程射线穿孔、
+     * {@code walkStorageSlices} 跳过孔洞，以及半格碰撞变化自动触发 {@code PlatformSection} 碰撞体重建。
+     */
+    @GameTest(template = "empty_platform", batch = "sparkCarvedDeck", timeoutTicks = 200)
+    public static void carvedPlatformVoxels(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var anchor = new BlockPos(136, 48, 8);
+        var center = Vec3.atCenterOf(anchor);
+        var bounds = AABB.ofSize(center, 10, 6, 6);
+        level.getChunkSource().addRegionTicket(net.minecraft.server.level.TicketType.PORTAL,
+                new net.minecraft.world.level.ChunkPos(anchor), 2, anchor);
+        level.getChunkAt(anchor);
+        var blocks = new java.util.HashSet<BlockPos>();
+        for (int dx = -1; dx <= 1; dx++) {
+            var pos = anchor.east(dx);
+            level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            blocks.add(pos);
+        }
+        var ship = org.valkyrienskies.mod.common.assembly.ShipAssembler.assembleToShip(level, blocks, 1.0);
+        ship.setStatic(true);
+        ship.getActiveChunksSet().forEach((x, z) -> {
+            var cp = new net.minecraft.world.level.ChunkPos(x, z);
+            level.getChunkSource().addRegionTicket(net.minecraft.server.level.TicketType.PORTAL, cp, 2, cp.getMiddleBlockPosition(48));
+            level.getChunk(x, z);
+        });
+        var p = ship.getWorldToShip().transformPosition(new org.joml.Vector3d(center.x, center.y, center.z));
+        var local = BlockPos.containing(p.x, p.y, p.z);
+        var eastLocal = local.east();
+        var ticket = new PlatformTerrainTicket[1];
+        var checked = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<kotlin.Unit>>();
+        Runnable verify = () -> {
+            try {
+                checked.get().join();
+            } catch (java.util.concurrent.CompletionException error) {
+                helper.fail(error.getCause().toString());
+            }
+        };
+
+        helper.startSequence().thenWaitUntil(() -> {
+            var frame = MovingPlatforms.frameAt(level, local);
+            helper.assertTrue(frame != null && frame.stateAt(level, local) != null
+                    && frame.stateAt(level, eastLocal) != null, "等待 VS2 船体存储区块就绪");
+        }).thenExecute(() -> {
+            ticket[0] = MovingPlatforms.prepareTerrain(level, bounds, 120);
+        }).thenWaitUntil(() -> helper.assertTrue(ticket[0].isReady(), "等待平台地形挂载"))
+          .thenExecute(() -> {
+            // 1) 物理线程在 local 打通沿 Z 的微体素通孔，并同刻验证 Read-Your-Own-Writes 穿透
+            checked.set(physics.submitImmediateTaskFuture(PPhase.PRE, () -> {
+                var surfaces = MovingPlatforms.surfacesIn(physics, bounds);
+                if (surfaces.size() != 1 || !(surfaces.get(0) instanceof cn.solarmoon.spark_core.physics.platform.PlatformSection section)) {
+                    throw new IllegalStateException("未取得唯一 PlatformSection: " + surfaces);
+                }
+                var voxels = physics.getTerrainVoxels();
+                var holeStart = new Vec3(local.getX() + 0.5, local.getY() + 0.5, local.getZ() - 0.1);
+                var holeEnd = new Vec3(local.getX() + 0.5, local.getY() + 0.5, local.getZ() + 1.1);
+                var carved = voxels.carvePlatformCone(section, holeStart, holeEnd, 0.22f, 0.22f,
+                        io.github.sweetzonzi.voxel_carve.api.VoxelCarveProfile.CLEAN);
+                if (carved.newlyCarvedVoxels() <= 0 || carved.collapsedBlocks() != 0) {
+                    throw new IllegalStateException("物理线程平台通孔雕刻异常: " + carved);
+                }
+                boolean[] hitThroughHole = {false};
+                voxels.walkPlatformSolidSlices(section, holeStart, holeEnd, 0f, slice -> {
+                    hitThroughHole[0] = true;
+                    return false;
+                });
+                if (hitThroughHole[0]) {
+                    throw new IllegalStateException("物理线程同刻 Read-Your-Own-Writes 应穿过刚挖出的通孔");
+                }
+                return kotlin.Unit.INSTANCE;
+            }));
+        }).thenWaitUntil(() -> helper.assertTrue(checked.get().isDone(), "等待物理线程雕刻"))
+          .thenExecute(verify)
+          .thenWaitUntil(() -> helper.assertTrue(
+                  io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage.hasDamage(level, local),
+                  "等待主线程排空并合入平台微体素空洞"))
+          .thenExecute(() -> {
+            // 2) 验证主线程 MovingPlatforms.clip 与 walkStorageSlices 均穿过 16³ 孔洞
+            var frame = MovingPlatforms.frameAt(level, local);
+            helper.assertTrue(frame != null, "船体应仍在场");
+            var wStart = frame.toWorld(new Vec3(local.getX() + 0.5, local.getY() + 0.5, local.getZ() - 0.6));
+            var wEnd = frame.toWorld(new Vec3(local.getX() + 0.5, local.getY() + 0.5, local.getZ() + 1.6));
+            var hit = MovingPlatforms.clip(level, wStart, wEnd);
+            helper.assertTrue(hit == null || !hit.getLocalPos().equals(local),
+                    "主线程 MovingPlatforms.clip 应穿透 16³ 弹孔，实际命中=" + (hit == null ? "null" : hit.getLocalPos()));
+
+            boolean[] sawHoleBlock = {false};
+            MovingPlatforms.walkStorageSlices(level, wStart, wEnd, 0f, (f, off, ls, le, slice) -> {
+                if (slice.blockPos(0).equals(local)) sawHoleBlock[0] = true;
+                return true;
+            });
+            helper.assertTrue(!sawHoleBlock[0], "主线程 walkStorageSlices 应跳过已挖通的中心孔道");
+
+            // 3) 削掉 eastLocal 上半层触发 2×2×2 半格碰撞变更，验证 PlatformTerrain 自动失效并重建碰撞体
+            var halfCarved = io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage.carveSphereInBlock(
+                    level, eastLocal,
+                    new Vec3(eastLocal.getX() + 0.5, eastLocal.getY() + 1.05, eastLocal.getZ() + 0.5),
+                    0.85f, io.github.sweetzonzi.voxel_carve.api.VoxelCarveProfile.CLEAN);
+            helper.assertTrue(halfCarved.newlyCarvedVoxels() > 1500 && halfCarved.collapsedBlocks() == 0,
+                    "eastLocal 应削掉上半层且不崩塌: " + halfCarved);
+        }).thenWaitUntil(() -> helper.assertTrue(ticket[0].isReady(), "等待半格碰撞变化触发 PlatformTerrain 重建"))
+          .thenExecute(() -> {
+            checked.set(physics.submitImmediateTaskFuture(PPhase.PRE, () -> {
+                var surfaces = MovingPlatforms.surfacesIn(physics, bounds);
+                if (surfaces.size() != 1) throw new IllegalStateException("重建后平台数量异常: " + surfaces.size());
+                double top = surfaces.get(0).collisionTop(
+                        eastLocal.getX() + 0.5, eastLocal.getY(), eastLocal.getZ() + 0.5);
+                if (Math.abs(top - (eastLocal.getY() + 0.5)) > 1e-4) {
+                    throw new IllegalStateException("削掉上半层后 PlatformSection 碰撞顶高应降至 y+0.5，实际=" + top);
+                }
+                return kotlin.Unit.INSTANCE;
+            }));
+        }).thenWaitUntil(() -> helper.assertTrue(checked.get().isDone(), "等待物理线程校验重建后的半格碰撞顶高"))
+          .thenExecute(verify)
+          .thenExecute(() -> ticket[0].release())
+          .thenSucceed();
+    }
 }

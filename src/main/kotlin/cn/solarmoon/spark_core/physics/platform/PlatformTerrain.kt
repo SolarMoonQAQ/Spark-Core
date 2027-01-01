@@ -8,6 +8,7 @@ import cn.solarmoon.spark_core.physics.terrain.BlockMerger
 import cn.solarmoon.spark_core.util.TaskSubmitOffice
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.objects.PhysicsRigidBody
+import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import net.minecraft.core.SectionPos
 import net.minecraft.server.level.ServerLevel
@@ -98,6 +99,7 @@ internal class PlatformTerrain(
     private val sections = Long2ObjectOpenHashMap<PlatformSection>()
 
     private val reservations = ArrayList<PlatformTerrainTicket>()
+    private val dirtyVoxelSections = java.util.concurrent.ConcurrentHashMap.newKeySet<SectionPos>()
 
     /** 主线程登记一次入场需求。各预约独立到期，重叠节共用采样与建形。 */
     fun schedule(ticket: PlatformTerrainTicket) {
@@ -131,6 +133,17 @@ internal class PlatformTerrain(
         if (blocks.isEmpty()) return
         for (dx in -1..1) for (dy in -1..1) for (dz in -1..1) {
             blocks.remove(SectionPos.of(pos.x() + dx, pos.y() + dy, pos.z() + dz))
+        }
+    }
+
+    /**
+     * 主线程登记仅发生微体素空洞变化（未改变 2×2×2 碰撞体）的平台存储节，下轮空闲窗口刷新空洞快照。
+     * @param pos 发生微体素损伤或恢复的存储节
+     */
+    fun invalidateVoxelDamage(pos: SectionPos) {
+        if (geometry.isEmpty()) return
+        if (geometry.containsKey(pos)) {
+            dirtyVoxelSections.add(pos)
         }
     }
 
@@ -225,6 +238,7 @@ internal class PlatformTerrain(
         }
         blocks.keys.retainAll(wanted.keys)
         geometry.keys.retainAll(wanted.keys)
+        dirtyVoxelSections.retainAll(geometry.keys)
         var prefetched = 0
         for ((pos, section) in wanted) {
             val id = ids.getValue(pos)
@@ -233,7 +247,13 @@ internal class PlatformTerrain(
             if (!reusable) geometry.remove(pos)
             if (!reusable && pos !in urgent && prefetched++ >= 6) continue
             try {
-                if (reusable && shape.matchesSlice(section)) continue
+                if (reusable && shape.matchesSlice(section)) {
+                    if (dirtyVoxelSections.remove(pos) || shape.hasPendingPhysicsEdits()) {
+                        shape.replaceSyncedMainHoles(VoxelCarveCollector.copySectionHoleMasks(level, pos))
+                    }
+                    continue
+                }
+                dirtyVoxelSections.remove(pos)
                 geometry[pos] = PlatformGeometry(id, pos, level, section, merger)
                 blocks[pos] = section
             } catch (error: Exception) {
@@ -303,6 +323,7 @@ internal class PlatformTerrain(
         instances.clear()
         blocks.clear()
         geometry.clear()
+        dirtyVoxelSections.clear()
         previous.clear()
         poses.clear()
         frames = emptyMap()
