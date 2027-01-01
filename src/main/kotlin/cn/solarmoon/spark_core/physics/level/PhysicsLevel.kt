@@ -580,9 +580,11 @@ abstract class PhysicsLevel(
      */
     override fun prePhysicsTick(space: PhysicsSpace, timeStep: Float) {
         platformTerrain?.beforeStep(roundIndex, roundSteps)
+        world.needsSolvedEvents = false
         world.forEachCollisionObject { pco ->
             pco.isColliding = false
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Pre())
+            if (!world.needsSolvedEvents && pco.hasSolvedListeners) world.needsSolvedEvents = true
         }
         MinecraftForge.EVENT_BUS.post(PhysicsLevelTickEvent.Pre(this))
         processTasks(PPhase.ALL)
@@ -600,7 +602,7 @@ abstract class PhysicsLevel(
      */
     override fun physicsTick(space: PhysicsSpace, timeStep: Float) {
         val feedback = platformTerrain?.reactions
-        platformContacts?.afterStep(world, feedback)
+        world.readSolvedContacts(platformContacts, feedback)
         if (roundIndex == roundSteps - 1) feedback?.publish()
         world.forEachCollisionObject { pco ->
             pco.triggerEvent(PhysicsBodyEvent.PhysicsTick.Post())

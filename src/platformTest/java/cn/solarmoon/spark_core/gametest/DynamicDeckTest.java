@@ -24,8 +24,6 @@ import org.valkyrienskies.core.api.event.RegisteredListener;
 import org.valkyrienskies.core.api.events.PhysTickEvent;
 import org.valkyrienskies.core.api.ships.ServerShip;
 import org.valkyrienskies.mod.api.ValkyrienSkies;
-import com.jme3.bullet.collision.ManifoldPoints;
-import com.jme3.bullet.collision.PersistentManifolds;
 
 import java.util.function.Consumer;
 
@@ -92,6 +90,62 @@ public final class DynamicDeckTest {
                 helper.assertTrue(Math.abs(dv - 3.0) < 0.3, "显式冲量未全量交付一次，Δv=" + dv);
                 helper.assertTrue(spin < -1.0 && tilt > 0.05 && Math.abs(spin - expectedSpin) < Math.abs(expectedSpin) * 0.1,
                         "偏心爆炸转动异常，ω=" + spin + " 预期=" + expectedSpin + " tilt=" + tilt);
+            }).thenSucceed();
+        });
+    }
+
+    /**
+     * 服务端主线程给同形双船施加相反的角冲量，仅第二艘附加线冲量。用自由落体对消重力。
+     * @param helper 本次测试场地
+     */
+    @GameTest(template = "empty_platform", batch = "sparkDeckTorque", timeoutTicks = 180)
+    public static void torqueImpulse(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var first = assemble(level, new BlockPos(23, 150, 5), 1);
+        var second = assemble(level, new BlockPos(23, 150, 11), 1);
+        var sequence = helper.startSequence();
+        var ship = (ServerShip) ValkyrienSkies.getShipManagingBlock(level, first);
+        sequence.thenExecuteAfter(40, () -> {
+            var fixed = MovingPlatforms.frameAt(level, first);
+            helper.assertTrue(fixed != null && !MovingPlatforms.applyTorqueImpulse(level, fixed, RIGHT),
+                    "静态船接受了角冲量");
+            ship.setStatic(false);
+            ((ServerShip) ValkyrienSkies.getShipManagingBlock(level, second)).setStatic(false);
+        });
+        sequence.thenWaitUntil(() -> {
+            var a = MovingPlatforms.frameAt(level, first);
+            var b = MovingPlatforms.frameAt(level, second);
+            helper.assertTrue(a != null && b != null && a.getVelocity().y < -0.05 && b.getVelocity().y < -0.05,
+                    "双船未进入自由落体");
+        }).thenExecute(() -> {
+            var a = MovingPlatforms.frameAt(level, first);
+            var b = MovingPlatforms.frameAt(level, second);
+            double inertiaY = ship.getInertiaData().getInertiaTensor().m11();
+            double massKg = ship.getInertiaData().getMass();
+            var angular = new Vec3(0, 2.0 * inertiaY, 0);
+            var invalid = new Vec3(0, Double.NaN, 0);
+            helper.assertTrue(!MovingPlatforms.applyTorqueImpulse(level, a, Vec3.ZERO)
+                    && !MovingPlatforms.applyImpulse(level, a, RIGHT, invalid)
+                    && !MovingPlatforms.applyImpulse(level, a, invalid, angular), "无效冲量被接收");
+            helper.assertTrue(MovingPlatforms.applyTorqueImpulse(level, a, angular), "纯角冲量未被接收");
+            helper.assertTrue(MovingPlatforms.applyImpulse(level, b, RIGHT.scale(3.0 * massKg), angular.scale(-1)),
+                    "组合冲量未被接收");
+            helper.startSequence().thenWaitUntil(() -> {
+                var spin = a.refresh(level);
+                var moving = b.refresh(level);
+                helper.assertTrue(spin != null && moving != null && spin.toWorldDirection(RIGHT).z < -0.05
+                        && moving.toWorldDirection(RIGHT).z > 0.05, "双船未按相反方向转动");
+            }).thenExecute(() -> {
+                var spin = a.refresh(level);
+                var moving = b.refresh(level);
+                var dv = moving.getVelocity().subtract(spin.getVelocity());
+                helper.assertTrue(spin.getVelocity().horizontalDistance() < 1e-4
+                        && spin.getWorldPivot().subtract(a.getWorldPivot()).horizontalDistance() < 1e-4,
+                        "纯角冲量引入了水平平移");
+                helper.assertTrue(dv.distanceTo(RIGHT.scale(3.0)) < 0.3, "组合冲量的相对速度异常，Δv=" + dv);
+                helper.assertTrue(spin.getAngularVelocity().distanceTo(new Vec3(0, 2, 0)) < 0.2
+                        && moving.getAngularVelocity().distanceTo(new Vec3(0, -2, 0)) < 0.2,
+                        "角冲量交付异常，双船角速度为 " + spin.getAngularVelocity() + " 和 " + moving.getAngularVelocity());
             }).thenSucceed();
         });
     }
@@ -188,19 +242,19 @@ public final class DynamicDeckTest {
             body.setGravity(com.jme3.math.Vector3f.ZERO);
             body.setFriction(0);
             body.setLinearVelocityDp(new Vec3d(fast ? 0 : speed.x, speed.y - 8, speed.z));
+            // 水平甲板的法向冲量给出竖直动量变化，独立核对 VS 实际接收的总量。
+            PhysicsBodyExtensionKt.onCollideSolved(body, ev -> {
+                var surface = MovingPlatforms.surfaceOf(ev.getO2());
+                if (surface != null && a.samePlatform(surface.getFrame())) {
+                    impulse.add(ev.getO1Point().getAppliedImpulse());
+                }
+                return kotlin.Unit.INSTANCE;
+            });
             PhysicsBodyExtensionKt.onPostPhysicsTick(body, ev -> {
                 var support = MovingPlatforms.support(physics, body);
                 if (support != null && support.samePlatform(a)) {
                     // 求解完成后回收弹体，使其留在采样范围内且与甲板分离。
                     body.setLinearVelocityDp(new Vec3d(0, 1, 0));
-                    // 水平甲板的法向冲量给出竖直动量变化，独立核对 VS 实际接收的总量。
-                    for (long pair : physics.getWorld().listManifoldIds()) {
-                        if (PersistentManifolds.getBodyAId(pair) != body.nativeId()
-                                && PersistentManifolds.getBodyBId(pair) != body.nativeId()) continue;
-                        for (int i = 0; i < PersistentManifolds.countPoints(pair); i++) {
-                            impulse.add(ManifoldPoints.getAppliedImpulse(PersistentManifolds.getPointId(pair, i)));
-                        }
-                    }
                 }
                 return kotlin.Unit.INSTANCE;
             });

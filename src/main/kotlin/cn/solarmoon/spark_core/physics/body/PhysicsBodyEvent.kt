@@ -35,6 +35,17 @@ abstract class PhysicsBodyEvent: InlineEvent {
             o2Point: ManifoldPoint,
         ): Collide(o1, o2, o1Point, o2Point)
 
+        /**
+         * 物理线程在约束求解后、刚体 POST 前逐点分发。o1 是订阅方，o2 是对方。
+         * 两侧流形点只在回调内可读。法向冲量可为零，受力方向取 o2Point 的外法线。
+         */
+        class Solved(
+            o1: PhysicsCollisionObject,
+            o2: PhysicsCollisionObject,
+            o1Point: ManifoldPoint,
+            o2Point: ManifoldPoint,
+        ): Collide(o1, o2, o1Point, o2Point)
+
         class Ended(
             o1: PhysicsCollisionObject,
             o2: PhysicsCollisionObject,

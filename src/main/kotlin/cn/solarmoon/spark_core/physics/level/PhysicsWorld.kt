@@ -2,11 +2,13 @@ package cn.solarmoon.spark_core.physics.level
 
 import cn.solarmoon.spark_core.physics.platform.MovingPlatforms
 import cn.solarmoon.spark_core.physics.platform.PlatformContacts
+import cn.solarmoon.spark_core.physics.platform.PlatformReactions
 import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.event.NeedsCollisionEvent
 import cn.solarmoon.spark_core.event.PhysicsContactEvent
 import cn.solarmoon.spark_core.physics.body.ManifoldPoint
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent
+import cn.solarmoon.spark_core.physics.body.hasSolvedListeners
 import cn.solarmoon.spark_core.physics.body.RigidBodyEntity
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.platform.PlatformSection
@@ -15,7 +17,6 @@ import cn.solarmoon.spark_core.util.triggerEvent
 import com.jme3.bullet.CollisionConfiguration
 import com.jme3.bullet.PhysicsSpace
 import com.jme3.bullet.SolverMode
-import com.jme3.bullet.collision.ManifoldPoints
 import com.jme3.bullet.collision.PersistentManifolds
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
@@ -82,6 +83,47 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
     var pointCount = 0
     var pointProcessed = 0
     var pointConceived = 0
+
+    /** 物理线程每步随 PRE 成员遍历重算，步内入世或订阅可以立即开启。 */
+    internal var needsSolvedEvents = false
+
+    /**
+     * 物理线程在刚体 POST 前遍历一次流形。平台统计和刚体监听各自筛选同一个接触点。
+     * @param platforms 已挂入的移动接触面及其支撑记录，没有平台时为 null
+     * @param reactions 接受接触反馈的平台累加器，关闭或暂停时为 null
+     */
+    internal fun readSolvedContacts(platforms: PlatformContacts?, reactions: PlatformReactions?) {
+        val notify = needsSolvedEvents
+        if (!notify && platforms == null) return
+        platforms?.beginStep()
+        for (index in 0 until countManifolds()) {
+            val manifold = manifoldIdAt(index)
+            val count = PersistentManifolds.countPoints(manifold)
+            if (count == 0) continue
+            val aId = PersistentManifolds.getBodyAId(manifold)
+            val bId = PersistentManifolds.getBodyBId(manifold)
+            val onA = platforms?.surface(aId)
+            val surface = onA ?: platforms?.surface(bId)
+            if (!notify && surface == null) continue
+            val a = PhysicsCollisionObject.findInstance(aId) ?: continue
+            val b = PhysicsCollisionObject.findInstance(bId) ?: continue
+            val sendA = notify && a.hasSolvedListeners
+            val sendB = notify && b.hasSolvedListeners
+            // 双方休眠时持久流形保留了上次求解的冲量，不能当成本步事件发送。
+            val dispatch = (sendA || sendB) && (a.isActive || b.isActive)
+            if (surface == null && !dispatch) continue
+            if (!a.isContactResponse || !b.isContactResponse) continue
+            for (i in 0 until count) {
+                val id = PersistentManifolds.getPointId(manifold, i)
+                if (surface != null) platforms?.read(surface, if (onA != null) b else a, onA != null, id, reactions)
+                if (!dispatch) continue
+                val pointA = ManifoldPoint(id, 0, readOnly = true)
+                val pointB = ManifoldPoint(id, 1, readOnly = true)
+                if (sendA) a.triggerEvent(PhysicsBodyEvent.Collide.Solved(a, b, pointA, pointB))
+                if (sendB) b.triggerEvent(PhysicsBodyEvent.Collide.Solved(b, a, pointB, pointA))
+            }
+        }
+    }
 
     override fun onContactProcessed(
         pcoA: PhysicsCollisionObject,
@@ -191,6 +233,7 @@ class PhysicsWorld(val level: PhysicsLevel) : PhysicsSpace(
         if (pco is PhysicsRigidBody)
             worldSnapshot.markAdd(pco) // 通知 snapshot
         pco.triggerEvent(PhysicsBodyEvent.AddToWorld())
+        if (pco.hasSolvedListeners) needsSolvedEvents = true
     }
 
     /** 物理线程摘除碰撞体并唤醒由该接触面支撑的物体。 */

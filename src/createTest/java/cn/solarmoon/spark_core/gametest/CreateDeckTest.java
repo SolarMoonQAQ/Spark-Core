@@ -2,11 +2,8 @@ package cn.solarmoon.spark_core.gametest;
 
 import cn.solarmoon.spark_core.api.SparkLevel;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
-import cn.solarmoon.spark_core.physics.body.ManifoldPoint;
 import cn.solarmoon.spark_core.physics.platform.MovingPlatforms;
 import cn.solarmoon.spark_core.util.PPhase;
-import com.jme3.bullet.collision.PersistentManifolds;
-import com.jme3.bullet.collision.PhysicsCollisionObject;
 import com.jme3.bullet.collision.shapes.SphereCollisionShape;
 import com.jme3.bullet.objects.PhysicsRigidBody;
 import com.simibubi.create.content.contraptions.IControlContraption.RotationMode;
@@ -108,32 +105,30 @@ public final class CreateDeckTest {
                 ball.setCollisionGroup(CollisionGroups.PHYSICS_BODY);
                 ball.setCollideWithGroups(CollisionGroups.TERRAIN);
                 ball.setPhysicsLocationDp(new Vec3d(center.x, center.y + 0.83, center.z));
+                var matched = new boolean[1];
+                PhysicsBodyExtensionKt.onCollideSolved(ball, event -> {
+                    var surface = MovingPlatforms.surfaceOf(event.getO2());
+                    var point = event.getO2Point();
+                    if (surface != null && frame.samePlatform(surface.getFrame()) && point.getAppliedImpulse() > 0
+                            && local.equals(surface.contactBlock(point)) && hit.getState() == surface.stateAt(point)) {
+                        matched[0] = true;
+                    }
+                    return kotlin.Unit.INSTANCE;
+                });
                 PhysicsBodyExtensionKt.onPostPhysicsTick(ball, event -> {
+                    if (!matched[0]) return kotlin.Unit.INSTANCE;
+                    matched[0] = false;
                     var support = MovingPlatforms.support(physics, ball);
                     if (support == null || !support.samePlatform(frame)) return kotlin.Unit.INSTANCE;
                     var world = physics.getWorld();
                     long decks = world.getRigidBodyList().stream().map(MovingPlatforms::surfaceOf)
                             .filter(surface -> surface != null && frame.samePlatform(surface.getFrame())).count();
                     if (decks != 1) return kotlin.Unit.INSTANCE;
-                    for (long manifold : world.listManifoldIds()) {
-                        long a = PersistentManifolds.getBodyAId(manifold);
-                        long b = PersistentManifolds.getBodyBId(manifold);
-                        if (a != ball.nativeId() && b != ball.nativeId()) continue;
-                        int side = b == ball.nativeId() ? 0 : 1;
-                        var surface = MovingPlatforms.surfaceOf(PhysicsCollisionObject.findInstance(side == 0 ? a : b));
-                        if (surface == null || !frame.samePlatform(surface.getFrame())) continue;
-                        for (int i = 0; i < PersistentManifolds.countPoints(manifold); ++i) {
-                            var point = new ManifoldPoint(PersistentManifolds.getPointId(manifold, i), side);
-                            if (local.equals(surface.contactBlock(point)) && hit.getState() == surface.stateAt(point)) {
-                                physics.submitImmediateTask(PPhase.POST, () -> {
-                                    world.detachBody(ball);
-                                    solved.set(MovingPlatforms.support(physics, ball) == null);
-                                    return kotlin.Unit.INSTANCE;
-                                });
-                                return kotlin.Unit.INSTANCE;
-                            }
-                        }
-                    }
+                    physics.submitImmediateTask(PPhase.POST, () -> {
+                        world.detachBody(ball);
+                        solved.set(MovingPlatforms.support(physics, ball) == null);
+                        return kotlin.Unit.INSTANCE;
+                    });
                     return kotlin.Unit.INSTANCE;
                 });
                 physics.getWorld().attachBody(ball);

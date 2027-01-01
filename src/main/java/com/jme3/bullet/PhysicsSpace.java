@@ -406,6 +406,16 @@ public class PhysicsSpace extends CollisionSpace implements ContactListener {
     }
 
     /**
+     * 物理线程在空间成员和接触流形保持不变时逐个读取流形，避免为每个子步分配编号数组。
+     *
+     * @param index 本步流形下标，范围为 0（含）至 {@link #countManifolds()}（不含）
+     * @return 本次遍历期间有效的原生流形编号
+     */
+    protected final long manifoldIdAt(int index) {
+        return getManifoldByIndex(nativeId(), index);
+    }
+
+    /**
      * Count the rigid bodies in the space, including vehicles.
      *
      * @return count (&ge;0)

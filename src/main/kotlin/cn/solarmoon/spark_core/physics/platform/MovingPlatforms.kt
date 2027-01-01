@@ -177,15 +177,56 @@ object MovingPlatforms {
      */
     @JvmStatic
     fun applyImpulseAt(level: ServerLevel, platform: PlatformFrame, worldPosition: Vec3, impulse: Vec3): Boolean {
+        if (!worldPosition.lengthSqr().isFinite()) return false
+        return submitImpulse(level, platform, impulse) { center -> worldPosition.subtract(center).cross(impulse) }
+    }
+
+    /**
+     * 服务端主线程一次提交世界线冲量和绕当前质心的世界角冲量。两者独立于接触倍率和限幅。
+     * @param level 目标所在的服务端维度
+     * @param platform 用于定位目标的平台快照
+     * @param linearImpulse 世界线冲量，单位为 N·s。传入 [Vec3.ZERO] 可只改变角动量
+     * @param angularImpulse 绕质心的世界角冲量，单位为 N·m·s。传入 [Vec3.ZERO] 可只改变线动量
+     * @return 已施加或已入队时为 true。两个冲量均为零、任一输入非有限或目标无法受力时返回 false。
+     *         线程要求与异步交付语义同 [applyImpulseAt]。
+     */
+    @JvmStatic
+    fun applyImpulse(level: ServerLevel, platform: PlatformFrame, linearImpulse: Vec3, angularImpulse: Vec3): Boolean =
+        submitImpulse(level, platform, linearImpulse) { angularImpulse }
+
+    /**
+     * 服务端主线程只改变平台角动量。
+     * @param level 目标所在的服务端维度
+     * @param platform 用于定位目标的平台快照
+     * @param angularImpulse 绕质心的世界角冲量，单位为 N·m·s，无需乘步长
+     * @return 同 [applyImpulse]，角冲量为零时返回 false
+     */
+    @JvmStatic
+    fun applyTorqueImpulse(level: ServerLevel, platform: PlatformFrame, angularImpulse: Vec3): Boolean =
+        applyImpulse(level, platform, Vec3.ZERO, angularImpulse)
+
+    /**
+     * 服务端主线程核实平台身份，按同一份当前位姿计算角冲量并交付两个分量。
+     * @param level 目标所在的服务端维度
+     * @param platform 标识目标的快照
+     * @param linear 世界线冲量，单位为 N·s
+     * @param angularAt 根据当前世界质心（格）给出世界角冲量（N·m·s）
+     * @return 仅当校验通过且适配器接受本次请求时返回 true
+     */
+    private inline fun submitImpulse(
+        level: ServerLevel, platform: PlatformFrame, linear: Vec3, angularAt: (center: Vec3) -> Vec3
+    ): Boolean {
         if (!level.server.isSameThread || platform.entityId != null) return false
-        val magnitudeSquared = impulse.lengthSqr()
-        if (!worldPosition.lengthSqr().isFinite() || !magnitudeSquared.isFinite() || magnitudeSquared <= 0.0) return false
+        val linearSquared = linear.lengthSqr()
+        if (!linearSquared.isFinite()) return false
         val adapter = source ?: return false
         return guarded {
             val target = adapter.byId(level, platform.id) ?: return@guarded false
             if (!target.frame.samePlatform(platform)) return@guarded false
-            val angular = worldPosition.subtract(target.frame.worldPivot).cross(impulse)
-            angular.lengthSqr().isFinite() && adapter.applyImpulse(level, target, impulse, angular)
+            val angular = angularAt(target.frame.worldPivot)
+            val angularSquared = angular.lengthSqr()
+            angularSquared.isFinite() && (linearSquared > 0.0 || angularSquared > 0.0) &&
+                adapter.applyImpulse(level, target, linear, angular)
         } == true
     }
 

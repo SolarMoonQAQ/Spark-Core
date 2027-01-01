@@ -95,9 +95,23 @@ public final class ExternalDeckTest {
                 var p = hit.getLocation();
                 ball.setPhysicsLocationDp(new Vec3d(p.x, p.y + 0.33, p.z));
                 ball.setSleepingThresholds(0f, 0f);
+                // 用独立队列读取本步真实接触点，避免 VS 异步领取使空队列断言误通过。
+                var contacts = new PlatformContacts();
+                var feedback = new PlatformReactions();
+                PhysicsBodyExtensionKt.onCollideSolved(ball, event -> {
+                    var surface = MovingPlatforms.surfaceOf(event.getO2());
+                    if (surface != null && frame.samePlatform(surface.getFrame())) {
+                        var point = event.getO2Point();
+                        contacts.read(surface, ball, point.getIndex() == 0, point.getId(), feedback);
+                    }
+                    return kotlin.Unit.INSTANCE;
+                });
                 PhysicsBodyExtensionKt.onPostPhysicsTick(ball, event -> {
                     var support = MovingPlatforms.support(physics, ball);
-                    if (support == null || !support.samePlatform(frame)) return kotlin.Unit.INSTANCE;
+                    var observed = contacts.support(ball);
+                    contacts.beginStep();
+                    if (support == null || !support.samePlatform(frame) || observed == null
+                            || !observed.samePlatform(frame)) return kotlin.Unit.INSTANCE;
                     for (var otherBody : physics.getWorld().getRigidBodyList()) {
                         var surface = MovingPlatforms.surfaceOf(otherBody);
                         if (surface == null || !frame.samePlatform(surface.getFrame())) continue;
@@ -105,14 +119,8 @@ public final class ExternalDeckTest {
                         if (state == null) continue;
                         if (state.is(Blocks.IRON_BLOCK)) {
                             if (ids.add(otherBody.nativeId())) {
-                                // 用独立队列读取同一份真实流形，避免 VS 异步领取使空队列断言误通过。
-                                var contacts = new PlatformContacts();
-                                var feedback = new PlatformReactions();
-                                contacts.attach(otherBody, surface);
-                                contacts.afterStep(physics.getWorld(), feedback);
                                 feedback.publish();
-                                supportedWithoutFeedback.set(contacts.support(ball) != null
-                                        && feedback.take(frame.getDimension(), 0.05).isEmpty());
+                                supportedWithoutFeedback.set(feedback.take(frame.getDimension(), 0.05).isEmpty());
                             }
                             solved.set(true);
                         }

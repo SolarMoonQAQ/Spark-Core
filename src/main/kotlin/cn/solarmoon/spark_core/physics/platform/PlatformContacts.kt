@@ -1,8 +1,6 @@
 package cn.solarmoon.spark_core.physics.platform
 
-import cn.solarmoon.spark_core.physics.level.PhysicsWorld
 import com.jme3.bullet.collision.ManifoldPoints
-import com.jme3.bullet.collision.PersistentManifolds
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
@@ -32,15 +30,11 @@ internal class PlatformContacts {
         return byBody.isEmpty()
     }
 
-    /**
-     * 物理线程在下游 POST 回调前发布支撑面。
-     * @param world 本轮物理空间
-     * @param reactions 可选的平台反作用力累加器，关闭时跳过切向与力臂计算
-     */
-    fun afterStep(world: PhysicsWorld, reactions: PlatformReactions?) {
-        supports.clear()
-        for (manifold in world.listManifoldIds()) read(manifold, reactions)
-    }
+    /** 物理线程在读取本步接触前清空上一子步的支撑。 */
+    fun beginStep() = supports.clear()
+
+    /** 物理线程按原生刚体编号查找已登记的移动接触面，普通刚体返回 null。 */
+    fun surface(bodyId: Long): PlatformSurface? = byBody[bodyId]
 
     /**
      * 物理线程在接触面失效时唤醒由该面承托的刚体，防止休眠物体悬空。
@@ -59,44 +53,37 @@ internal class PlatformContacts {
 
     /**
      * 物理线程读取已求解的法向及横向冲量。Bullet 报告施加于 A 的冲量，B 侧取反。
-     * @param manifold 当前求解步的接触流形
+     * @param platform 接触的平台表面
+     * @param other 对侧碰撞体
+     * @param onA 平台是否为流形的 A 侧
+     * @param id 本步接触点的原生编号
      * @param reactions 可选的平台反作用力累加器
      */
-    private fun read(manifold: Long, reactions: PlatformReactions?) {
-        val a = PersistentManifolds.getBodyAId(manifold)
-        val b = PersistentManifolds.getBodyBId(manifold)
-        val onA = byBody[a]
-        val platform = onA ?: byBody[b] ?: return
-        val other = PhysicsCollisionObject.findInstance(if (onA != null) b else a) ?: return
-        if (!other.isContactResponse) return
-        val target = (platform as? PlatformSection)?.target?.takeIf { it.acceptsReactions }
-        for (i in 0 until PersistentManifolds.countPoints(manifold)) {
-            val id = PersistentManifolds.getPointId(manifold, i)
-            val normal = ManifoldPoints.getAppliedImpulse(id).toDouble()
-            if (normal <= 0.0 || !normal.isFinite() || ManifoldPoints.getDistance1(id) > 0.01f) continue
-            ManifoldPoints.getNormalWorldOnB(id, direction)
-            val up = if (onA == null) direction.y else -direction.y
-            val weight = up * normal
-            if (up >= 0.5f && weight > (supports[other]?.weight ?: 0.0)) {
-                supports[other] = Support(platform, weight)
-            }
-            if (reactions == null || target == null) continue
-            var impulse = component(normal)
-            val first = ManifoldPoints.getAppliedImpulseLateral1(id)
-            if (first != 0f) {
-                ManifoldPoints.getLateralFrictionDir1(id, direction)
-                impulse = impulse.add(component(first.toDouble()))
-            }
-            val second = ManifoldPoints.getAppliedImpulseLateral2(id)
-            if (second != 0f) {
-                ManifoldPoints.getLateralFrictionDir2(id, direction)
-                impulse = impulse.add(component(second.toDouble()))
-            }
-            if (onA != null) ManifoldPoints.getPositionWorldOnADp(id, point)
-            else ManifoldPoints.getPositionWorldOnBDp(id, point)
-            val arm = Vec3(point.x, point.y, point.z).subtract(platform.frame.worldPivot)
-            reactions.add(target, arm, if (onA != null) impulse else impulse.scale(-1.0))
+    fun read(platform: PlatformSurface, other: PhysicsCollisionObject, onA: Boolean, id: Long, reactions: PlatformReactions?) {
+        val normal = ManifoldPoints.getAppliedImpulse(id).toDouble()
+        if (normal <= 0.0 || !normal.isFinite() || ManifoldPoints.getDistance1(id) > 0.01f) return
+        ManifoldPoints.getNormalWorldOnB(id, direction)
+        val up = if (onA) -direction.y else direction.y
+        val weight = up * normal
+        if (up >= 0.5f && weight > (supports[other]?.weight ?: 0.0)) {
+            supports[other] = Support(platform, weight)
         }
+        if (reactions == null || platform !is PlatformSection || !platform.target.acceptsReactions) return
+        var impulse = component(normal)
+        val first = ManifoldPoints.getAppliedImpulseLateral1(id)
+        if (first != 0f) {
+            ManifoldPoints.getLateralFrictionDir1(id, direction)
+            impulse = impulse.add(component(first.toDouble()))
+        }
+        val second = ManifoldPoints.getAppliedImpulseLateral2(id)
+        if (second != 0f) {
+            ManifoldPoints.getLateralFrictionDir2(id, direction)
+            impulse = impulse.add(component(second.toDouble()))
+        }
+        if (onA) ManifoldPoints.getPositionWorldOnADp(id, point)
+        else ManifoldPoints.getPositionWorldOnBDp(id, point)
+        val arm = Vec3(point.x, point.y, point.z).subtract(platform.frame.worldPivot)
+        reactions.add(platform.target, arm, if (onA) impulse else impulse.scale(-1.0))
     }
 
     /** 物理线程将当前方向乘以有符号冲量（N·s），返回世界向量。 */

@@ -1,21 +1,27 @@
 package cn.solarmoon.spark_core.gametest
 
 import cn.solarmoon.spark_core.api.physicsLevel
+import cn.solarmoon.spark_core.api.isChunkTerrainReady
+import cn.solarmoon.spark_core.api.scheduleChunkLoad
 import cn.solarmoon.spark_core.physics.body.CollisionGroups
-import cn.solarmoon.spark_core.physics.body.ManifoldPoint
+import cn.solarmoon.spark_core.physics.body.onCollideSolved
+import cn.solarmoon.spark_core.physics.body.onPostPhysicsTick
+import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.platform.*
 import cn.solarmoon.spark_core.physics.terrain.BlockMerger
+import cn.solarmoon.spark_core.physics.terrain.PhysicsChunkSection
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.util.PPhase
 import com.jme3.bullet.collision.shapes.SphereCollisionShape
-import com.jme3.bullet.collision.PersistentManifolds
 import com.jme3.bullet.objects.PhysicsRigidBody
+import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.SectionPos
 import net.minecraft.gametest.framework.GameTest
 import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.Vec3
@@ -28,6 +34,116 @@ import org.joml.Vector3d
 @GameTestHolder("spark_core")
 @PrefixGameTestTemplate(false)
 object SparkMovingPlatformGameTest {
+    /**
+     * 主线程加载石质地面，物理线程让球先落地，再同时撞击地面和平台侧壁。
+     * @param helper 当前空场地测试上下文
+     */
+    @JvmStatic
+    @GameTest(template = "empty_platform", batch = "sparkSolvedTerrain", timeoutTicks = 200)
+    fun solvedTerrainContacts(helper: GameTestHelper) {
+        val level = helper.level
+        val physics = level.physicsLevel
+        val block = helper.absolutePos(BlockPos(2, 1, 2))
+        helper.setBlock(2, 1, 2, Blocks.STONE)
+        helper.setBlock(2, 2, 2, Blocks.AIR)
+        val chunk = ChunkPos(block)
+        val y = block.y.toDouble()
+        level.scheduleChunkLoad(chunk, y, y, 0, 2000)
+        helper.startSequence().thenWaitUntil {
+            helper.assertTrue(level.isChunkTerrainReady(chunk, y, y), "等待普通地形刚体")
+        }.thenExecute {
+            val top = Vec3.atBottomCenterOf(block.above())
+            // 以同一石块的顶面为侧壁，旋转整节使其外法线沿 -X，避免平坦世界的邻块遮住侧面。
+            val frame = checkNotNull(PlatformFrame.capture("test", "wall", top.vector(),
+                top.add(0.245, 0.245, 0.0).vector(), Quaterniond().rotateZ(Math.PI / 2),
+                Vector3d(1.0), Vector3d(), Vector3d()))
+            val section = level.getChunkAt(block).getSection(level.getSectionIndex(block.y))
+            val geometry = PlatformGeometry(frame.id, SectionPos.of(block), level, section, BlockMerger(physics))
+            val done = java.util.concurrent.CompletableFuture<Unit>()
+            val start = physics.submitImmediateTaskFuture(PPhase.PRE) {
+                val wall = PlatformSection(physics, geometry, frame)
+                val ball = PhysicsRigidBody(SphereCollisionShape(0.25f), 1f).apply {
+                    collisionGroup = CollisionGroups.PHYSICS_BODY
+                    collideWithGroups = CollisionGroups.TERRAIN
+                    setProtectGravity(true)
+                    setGravity(Vector3f.ZERO)
+                    setPhysicsLocationDp(top.add(0.0, 0.245, 0.0).toVec3d())
+                    setLinearVelocityDp(Vec3d(0.0, -1.0, 0.0))
+                }
+                physics.world.attachBody(ball)
+                var ground = 0.0
+                var side = 0.0
+                var firstImpulse = 0.0
+                var firstSpeed = 0.0
+                var readOnly = false
+                var calls = 0
+                var steps = 0
+                var replayed = false
+                var wallSupported = false
+                // PRE 任务中给已经入世的球注册，首步没有任何移动接触面。
+                val once = ball.onCollideSolved { calls++ }
+                ball.onCollideSolved { event ->
+                    if (!ball.isActive) replayed = true
+                    val point = event.o2Point
+                    val normal = point.getNormalWorld()
+                    if (event.o2.owner is PhysicsChunkSection && normal.y > 0.99f) {
+                        if (steps < 2) ground += point.appliedImpulse
+                        if (steps == 0) readOnly = runCatching { point.setDistance(point.distance) }
+                            .exceptionOrNull() is IllegalStateException
+                    }
+                    if (event.o2 === wall.body && normal.x < -0.99f) side += point.appliedImpulse
+                }
+                ball.onPostPhysicsTick {
+                    if (steps++ == 0) {
+                        firstImpulse = ground
+                        firstSpeed = ball.getLinearVelocityDp(Vec3d()).y
+                        ground = 0.0
+                    }
+                }
+                // 与平台采样相同，在 Bullet 保存运动学状态后的 PRE 写入侧壁位姿和速度。
+                physics.submitDelayedTask(PPhase.PRE, 1) {
+                    once.dispose()
+                    wall.move(frame, frame)
+                    physics.world.attachBody(wall.body)
+                    ball.setLinearVelocityDp(Vec3d(1.0, -1.0, 0.0))
+                }
+                physics.submitDelayedTask(PPhase.POST, 1) {
+                    wallSupported = MovingPlatforms.support(physics, ball) != null
+                    physics.world.detachBody(wall.body)
+                    physics.platformTerrain?.reactions?.apply {
+                        publish()
+                        take("test", 0.05)
+                    }
+                    // 球留在石面上，让 Bullet 在接下来几个子步内将其休眠。
+                    ball.setLinearVelocityDp(Vec3d())
+                    ball.setAngularVelocityDp(Vec3d())
+                    ball.deactivationTime = 5f
+                }
+                physics.submitDelayedTaskFuture(PPhase.POST, 5) {
+                    try {
+                        check(firstImpulse > 0.0 && kotlin.math.abs(firstSpeed + 1.0 - firstImpulse) < 1e-4) {
+                            "首步地面冲量与球体动量变化不符，冲量=$firstImpulse 速度=$firstSpeed"
+                        }
+                        check(readOnly && calls == 1) { "接触点可写或退订失效，回调次数=$calls" }
+                        check(ground > 0.0 && side > 0.0) { "混合接触缺失，地面=$ground 侧壁=$side" }
+                        check(!wallSupported) { "侧壁被误判为支撑" }
+                        check(!ball.isActive && !replayed) { "球未休眠或回放了休眠接触" }
+                    } finally {
+                        physics.world.detachBody(ball)
+                    }
+                }.whenComplete { _, error ->
+                    if (error == null) done.complete(Unit) else done.completeExceptionally(error)
+                }
+            }
+            helper.startSequence().thenWaitUntil {
+                helper.assertTrue(start.isDone, "等待球体入世")
+                start.join()
+                helper.assertTrue(done.isDone, "等待普通地形和平台侧壁求解")
+                done.join()
+            }.thenSucceed()
+        }
+    }
+
     /**
      * 主线程检查平台射线和过滤，物理线程检查运动学接触、切向摩擦与反作用。
      * @param helper 当前空场地测试上下文
@@ -89,39 +205,43 @@ object SparkMovingPlatformGameTest {
                 setPhysicsLocationDp(top.add(0.0, 0.245, 0.0).toVec3d())
                 setLinearVelocityDp(Vec3d(0.0, -1.0, 0.0))
             }
+            val feedback = physics.platformTerrain?.reactions
+            val reactions = feedback ?: PlatformReactions()
+            val simulated = if (feedback == null) PlatformContacts() else null
+            var located = false
+            var normalImpulse = 0.0
+            var oppositeImpulse = 0.0
+            deck.body.onCollideSolved { event ->
+                if (event.o1 === deck.body && event.o2 === ball) {
+                    val point = event.o1Point
+                    oppositeImpulse += point.appliedImpulse
+                    // 关闭自动反馈的环境使用独立累加器校验反作用方向。
+                    simulated?.read(deck, ball, point.index == 0, point.id, reactions)
+                }
+            }
+            ball.onCollideSolved { event ->
+                val surface = MovingPlatforms.surfaceOf(event.o2) ?: return@onCollideSolved
+                val point = event.o2Point
+                normalImpulse += point.appliedImpulse
+                if (event.o1 === ball && surface === deck && point.appliedImpulse > 0f &&
+                    surface.contactBlock(point) == block && surface.stateAt(point)?.block === Blocks.IRON_BLOCK) {
+                    located = true
+                }
+            }
             physics.world.attachBody(deck.body)
             physics.world.attachBody(ball)
             physics.submitImmediateTaskFuture(PPhase.POST) {
                 try {
                     val contacts = checkNotNull(physics.platformContacts)
-                    val section = checkNotNull(MovingPlatforms.surfaceOf(deck.body))
                     check(MovingPlatforms.surfaceOf(ball) == null)
-                    var located = false
-                    for (id in physics.world.listManifoldIds()) {
-                        val a = PersistentManifolds.getBodyAId(id)
-                        val b = PersistentManifolds.getBodyBId(id)
-                        val side = when {
-                            a == deck.body.nativeId() && b == ball.nativeId() -> 0
-                            b == deck.body.nativeId() && a == ball.nativeId() -> 1
-                            else -> continue
-                        }
-                        for (i in 0 until PersistentManifolds.countPoints(id)) {
-                            val point = ManifoldPoint(PersistentManifolds.getPointId(id, i), side)
-                            if (point.appliedImpulse > 0f && section.contactBlock(point) == block) {
-                                check(section.stateAt(point)?.block === Blocks.IRON_BLOCK)
-                                located = true
-                            }
-                        }
-                    }
+                    check(normalImpulse > 0.0 && normalImpulse == oppositeImpulse) { "甲板与球体收到的法向冲量不一致" }
                     check(MovingPlatforms.support(physics, ball) === frame) { "统一支撑查询未识别平台" }
                     check(located) { "平台侧流形点未解析到承托铁块" }
                     // 当前测试独占批次，直接领取求解器写入的模拟冲量，避免 test 维度阻塞外部引擎。
-                    val reactions = physics.platformTerrain?.reactions ?: PlatformReactions().also {
-                        contacts.afterStep(physics.world, it)
-                    }
                     reactions.publish()
                     check(contacts.support(ball) === frame) { "球体未受移动地形承托" }
                     val impulse = reactions.take("test", 0.05).single { it.frame === frame }
+                    check(kotlin.math.abs(normalImpulse + impulse.linear.y) < 1e-4) { "接触事件与甲板反作用冲量不符" }
                     val speed = ball.getLinearVelocityDp(Vec3d())
                     check(speed.x > 0.0 && impulse.linear.x < 0.0 && impulse.linear.y < 0.0) {
                         "甲板速度或反作用方向异常，球速 $speed，平台冲量 ${impulse.linear}"
