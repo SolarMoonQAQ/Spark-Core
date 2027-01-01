@@ -2,6 +2,8 @@ package cn.solarmoon.spark_core.gametest;
 
 import cn.solarmoon.spark_core.SparkCoreConfig;
 import cn.solarmoon.spark_core.api.SparkLevel;
+import cn.solarmoon.spark_core.event.PhysicsInputEvent;
+import cn.solarmoon.spark_core.event.PhysicsSnapshotReadyEvent;
 import cn.solarmoon.spark_core.physics.PhysicsHost;
 import cn.solarmoon.spark_core.physics.body.CollisionGroups;
 import cn.solarmoon.spark_core.physics.body.PhysicsBodyEvent;
@@ -25,8 +27,11 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -37,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 @GameTestHolder("spark_core")
 @PrefixGameTestTemplate(false)
@@ -62,6 +68,60 @@ public final class SparkPhysicsLifecycleGameTest {
             helper.assertTrue(physics.getState().getValue() == PhysicsLevelState.IDLE, "游戏逻辑开始前物理应已空闲");
             helper.assertTrue(post.getNow(null) == Unit.INSTANCE, "最后一个 POST 任务应已完成");
             helper.succeed();
+        });
+    }
+
+    /**
+     * 主线程在输入事件中沿 Z 轴移动实体，在就绪事件内核对刚体盒与横向射线。
+     * @param helper 测试世界和游戏刻调度
+     */
+    @GameTest(template = "empty_platform", batch = "sparkPhysicsLifecycle", timeoutTicks = 100)
+    public static void snapshotIncludesCurrentInput(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var physics = SparkLevel.getPhysicsLevel(level);
+        var pos = helper.absolutePos(new BlockPos(2, 2, 1));
+        var pig = EntityType.PIG.create(level);
+        pig.setNoAi(true);
+        pig.setNoGravity(true);
+        pig.moveTo(pos.getX(), pos.getY(), pos.getZ());
+        level.addFreshEntity(pig);
+        var host = (PhysicsHost) (Object) pig;
+        helper.runAfterDelay(5, () -> {
+            var inputs = new ArrayList<Long>();
+            var publications = new ArrayList<Integer>();
+            var errors = new ArrayList<String>();
+            Consumer<PhysicsInputEvent> input = event -> {
+                if (event.getLevel() != level) return;
+                inputs.add(level.getGameTime());
+                pig.moveTo(pos.getX(), pos.getY(), pos.getZ() + 2 * (inputs.size() % 2));
+            };
+            Consumer<PhysicsSnapshotReadyEvent> ready = event -> {
+                if (event.getPhysicsLevel() != physics) return;
+                publications.add(inputs.size());
+                var center = pig.getBoundingBox().getCenter();
+                var body = host.getPhysicsBody("body");
+                var state = body == null ? null : body.getBodyStateOrNull();
+                if (state == null || state.getAbsoluteLocation().distanceTo(center) > 1e-4
+                        || Math.abs(state.getCachedBoundingBox().getCenter(null).z - center.z) > 1e-3) {
+                    errors.add("刚体位置和包围盒应跟随本刻输入");
+                }
+                if (!snapshotContains(physics.getWorld(), host, new Vec3d(center.x, center.y, center.z))) {
+                    errors.add("就绪时横向射线应在新位置命中实体");
+                }
+            };
+            var bus = MinecraftForge.EVENT_BUS;
+            bus.addListener(EventPriority.NORMAL, false, PhysicsInputEvent.class, input);
+            bus.addListener(EventPriority.HIGHEST, false, PhysicsSnapshotReadyEvent.class, ready);
+            helper.runAfterDelay(10, () -> {
+                bus.unregister(input);
+                bus.unregister(ready);
+                pig.discard();
+                helper.assertTrue(inputs.size() == 10 && inputs.stream().distinct().count() == 10, "每刻应准备一次输入");
+                helper.assertTrue(publications.size() >= 2 && !publications.contains(0)
+                        && publications.stream().distinct().count() == publications.size(), "每次输入最多发布一份快照");
+                helper.assertTrue(errors.isEmpty(), errors.toString());
+                helper.succeed();
+            });
         });
     }
 

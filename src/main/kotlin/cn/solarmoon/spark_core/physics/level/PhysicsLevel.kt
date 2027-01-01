@@ -380,15 +380,6 @@ abstract class PhysicsLevel(
         if (serverLevel != null) {
             VoxelCarveCollector.drainPending(serverLevel)
         }
-        // 更新世界刚体状态快照
-        // 1️⃣ 结构同步（极少发生）
-        worldSnapshot.syncStructure()
-        // 2️⃣ transform 同步（每 tick）
-        worldSnapshot.syncTransform()
-        worldSnapshot.update(1f / tps, 0, false, false, false, false) // 在发布前刷新 Bullet 的 AABB，关闭接触回调
-        // 快照刷新完成：广播就绪事件。爆炸等主线程订阅者据此按"一次事件一步"推进。
-        // 此处位于本方法提前返回分支之后、物理线程唤醒之前，因此只在快照确实刷新时触发。
-        MinecraftForge.EVENT_BUS.post(PhysicsSnapshotReadyEvent(this, tickCount.toLong()))
         // 收集所有需要激活地形的刚体的包围盒
         val buildBoxes = mutableListOf<AABB>()
         val activationBoxes = mutableListOf<AABB>()
@@ -398,7 +389,8 @@ abstract class PhysicsLevel(
         // 遍历所有碰撞对象，更新其状态
         world.forEachCollisionObject {
             it.triggerEvent(PhysicsBodyEvent.Tick)
-            stateOf(it).update()
+            val state = it.bodyState
+            state.update()
             // 收集所有需要激活地形的刚体的包围盒
             val owner = it.owner
             val controlsMotion = movingTerrainEnabled && owner !is PhysicsChunkSection && PlatformTerrain.accepts(it)
@@ -409,11 +401,11 @@ abstract class PhysicsLevel(
                 if (it.collideWithGroups and CollisionGroups.TERRAIN != 0)
                     if (owner is RigidBodyEntity && !owner.isActive) {
                         // 休眠刚体也必须保留承托它的移动甲板，直至甲板离开或卸载。
-                        if (controlsMotion) platformBoxes?.add(stateOf(it).absoluteAabb())
+                        if (controlsMotion) platformBoxes?.add(state.absoluteAabb())
                     } else {
                         // 双精度绝对包围盒：float 的 cachedBoundingBox 在大坐标处会把盒子量化到格栅上，
                         // 导致远处地形不激活/掉出世界（决策 D4、D9）
-                        var aabb = stateOf(it).absoluteAabb()
+                        var aabb = state.absoluteAabb()
                         if (it is PhysicsRigidBody) {
                             val delta = it.getLinearVelocity(null).toVec3().scale(1.5 / tps)
                             if (delta.length() < 5f)
@@ -426,7 +418,13 @@ abstract class PhysicsLevel(
             }
         }
 
-        // 统一更新地形
+        // 实体与骨骼跟随在 Tick 中定位。查询世界和单体缓存必须采到同一份位姿。
+        worldSnapshot.syncStructure()
+        worldSnapshot.syncTransform()
+        worldSnapshot.update(1f / tps, 0, false, false, false, false)
+        MinecraftForge.EVENT_BUS.post(PhysicsSnapshotReadyEvent(this, tickCount.toLong()))
+
+        // 订阅者提交的地形请求在唤醒物理线程前消费。
         terrainManager.processPendingBuildRequests() // ★ API 预约请求先消费（确保物理线程 IDLE 时构建）
         terrainManager.updateWeatherSlipIfNeeded()
         // 推送本 tick 所有脏块的微体素空洞快照到物理地形

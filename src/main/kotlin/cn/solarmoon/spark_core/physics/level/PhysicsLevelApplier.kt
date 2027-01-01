@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.physics.level
 import cn.solarmoon.spark_core.SparkCoreConfig
 import cn.solarmoon.spark_core.api.physicsLevel
 import cn.solarmoon.spark_core.api.processTasks
+import cn.solarmoon.spark_core.event.PhysicsInputEvent
 import cn.solarmoon.spark_core.event.PhysicsLevelInitEvent
 import cn.solarmoon.spark_core.mixin_interface.ILevelMixin
 import cn.solarmoon.spark_core.util.PPhase
@@ -59,10 +60,15 @@ object PhysicsLevelApplier {
         }
     }
 
-    @SubscribeEvent(priority = EventPriority.HIGH)
+    /**
+     * 维度主线程在 START 同步接收输入，交付任务后请求步进，在 END 交付待结算结果。
+     * @param event 当前维度的游戏刻阶段
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     fun mcLevelTask(event: TickEvent.LevelTickEvent) {
         val level = event.level
         if (event.phase == TickEvent.Phase.START) {
+            MinecraftForge.EVENT_BUS.post(PhysicsInputEvent(level))
             level.processTasks(PPhase.ALL)
             level.processTasks(PPhase.PRE)
             level.physicsLevel.requestStep()
