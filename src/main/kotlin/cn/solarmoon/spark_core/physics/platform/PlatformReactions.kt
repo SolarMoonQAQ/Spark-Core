@@ -8,8 +8,11 @@ import org.joml.Vector3d
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** 每维度一个交接队列。Bullet 累加接触冲量，外部引擎按实际步长领取互不重叠的时间片。 */
-internal class PlatformReactions {
+/**
+ * 每维度一个交接队列。Bullet 累加接触冲量，外部引擎按实际步长领取互不重叠的时间片。
+ * @param contactScale 本物理世界启动时读取的接触倍率，范围 0..1
+ */
+internal class PlatformReactions(val contactScale: Double = 1.0) {
     /** 世界线冲量（N·s）、绕平台枢轴的角冲量（N·m·s）和本次分配的时长（秒）。 */
     class Impulse(val frame: PlatformFrame, val linear: Vec3, val angular: Vec3, val seconds: Double) {
         /**
@@ -18,15 +21,20 @@ internal class PlatformReactions {
          * @param inverseInertia 局部逆惯量张量，采用与 mass 相同的质量单位，长度单位为米
          * @param rotation 当前平台的局部到世界旋转
          * @param kgPerUnit 每个平台质量单位对应的千克数，使用千克时为 1
+         * @param contactScale 接触冲量倍率，范围 0..1，在线加速度与角加速度限幅前生效
          * @return 从 Bullet 冲量到平台冲量的倍率，含单位换算和限幅，质量或惯量异常时为 0
          */
-        fun scale(mass: Double, inverseInertia: Matrix3dc, rotation: Quaterniondc, kgPerUnit: Double = 1.0): Double {
+        fun scale(
+            mass: Double, inverseInertia: Matrix3dc, rotation: Quaterniondc,
+            kgPerUnit: Double = 1.0, contactScale: Double = 1.0
+        ): Double {
+            if (contactScale !in 0.0..1.0 || contactScale == 0.0) return 0.0
             if (mass <= 0.0 || !mass.isFinite() || !inverseInertia.isFinite || !rotation.isFinite) return 0.0
             val local = rotation.transformInverse(angular.vector())
             val spin = inverseInertia.transform(local, Vector3d()).length()
             if (!spin.isFinite()) return 0.0
-            // 取单位换算、30 m/s² 线加速度上限、8 rad/s² 角加速度上限允许的最小倍率。
-            return 1.0 / maxOf(kgPerUnit, linear.length() / mass / (30.0 * seconds), spin / (8.0 * seconds))
+            // 取含单位换算的接触倍率、30 m/s² 线加速度上限、8 rad/s² 角加速度上限允许的最小倍率。
+            return 1.0 / maxOf(kgPerUnit / contactScale, linear.length() / mass / (30.0 * seconds), spin / (8.0 * seconds))
         }
     }
 

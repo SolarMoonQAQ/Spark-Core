@@ -21,7 +21,7 @@ enum class PackIssueNotificationMode {
  *
  * 使用 NeoForge Common Config（ModConfig.Type.COMMON），
  * 服务端和客户端各自拥有独立的配置文件，互不影响：
- * - 服务端：`<world>/serverconfig/spark_core-common.toml`
+ * - 服务端：`config/spark_core-common.toml`
  * - 客户端：`.minecraft/config/spark_core-common.toml`
  */
 object SparkCoreConfig {
@@ -38,12 +38,14 @@ object SparkCoreConfig {
     @JvmStatic
     val BLOCKING_GAME_TEST_PHYSICS: ModConfigSpec.BooleanValue
 
-    /** 主线程在物理世界启动时读取，控制服务端移动地形和反作用力。 */
+    // ==================== 移动平台 ====================
+    /** 服务端主线程在物理世界启动时读取，控制移动平台的地形碰撞。 */
     @JvmStatic
-    val MOVING_TERRAIN: ModConfigSpec.BooleanValue
+    val PLATFORM_COLLISIONS_ENABLED: ModConfigSpec.BooleanValue
 
+    /** 自动接触反馈倍率，取值 0..1，显式冲量独立于此倍率。 */
     @JvmStatic
-    val PLATFORM_FEEDBACK: ModConfigSpec.BooleanValue
+    val PLATFORM_CONTACT_IMPULSE_SCALE: ModConfigSpec.DoubleValue
 
     // ==================== 内容包诊断 ====================
     /** 客户端进入游戏/重载时如何提示内容包读取问题 */
@@ -82,12 +84,21 @@ object SparkCoreConfig {
             )
             .define("blockingGameTestPhysics", true)
 
-        MOVING_TERRAIN = builder
-            .comment("服务端为已加载的移动平台生成地形碰撞。重启世界生效。", "Enable server-side moving terrain collision.")
-            .define("movingTerrain", true)
-        PLATFORM_FEEDBACK = builder
-            .comment("向平台引擎回传接触冲量。需要开启 movingTerrain，重启世界生效。", "Apply contact impulses to moving platforms.")
-            .define("platformFeedback", false)
+        builder.comment("移动平台，重启世界生效。", "Moving platforms. Reload the world to apply changes.")
+            .push("movingPlatforms")
+        PLATFORM_COLLISIONS_ENABLED = builder
+            .comment(
+                "为已加载的 Sable 船体生成服务端地形碰撞。",
+                "Enable server-side collisions with blocks on loaded Sable ships."
+            )
+            .define("enableCollisions", true)
+        PLATFORM_CONTACT_IMPULSE_SCALE = builder
+            .comment(
+                "接触反作用力倍率，需要开启 enableCollisions。0 关闭接触反馈，1 按安全限幅反馈。显式冲量不受影响。",
+                "Requires enableCollisions. 0 disables contact feedback, 1 applies full feedback up to the safety limits. Explicit impulses are unaffected."
+            )
+            .defineInRange("contactImpulseScale", 0.1, 0.0, 1.0)
+        builder.pop()
 
         builder.comment(
             "内容包诊断",

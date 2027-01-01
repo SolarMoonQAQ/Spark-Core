@@ -19,7 +19,7 @@ internal class PlatformTerrain(
     private val physics: PhysicsLevel,
     private val level: ServerLevel,
     private val source: PlatformSource,
-    feedback: Boolean
+    contactScale: Double
 ) {
     private val merger = BlockMerger(physics)
     private val instances = HashMap<String, Any>()
@@ -30,7 +30,7 @@ internal class PlatformTerrain(
     private var lastTick = Long.MIN_VALUE
 
     private val sections = HashMap<SectionPos, PlatformSection>()
-    val reactions = if (feedback) PlatformReactions() else null
+    val reactions = if (contactScale > 0.0) PlatformReactions(contactScale) else null
     private var unregister: (() -> Unit)? = null
 
     init {

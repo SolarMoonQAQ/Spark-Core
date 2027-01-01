@@ -471,8 +471,8 @@ abstract class PhysicsLevel(
     private fun startRuntime(onInitialized: (() -> Unit)? = null) {
         val level = mcLevel as? ServerLevel
         val source = MovingPlatforms.source
-        if (level != null && source != null && SparkCoreConfig.MOVING_TERRAIN.get()) {
-            platformTerrain = PlatformTerrain(this, level, source, SparkCoreConfig.PLATFORM_FEEDBACK.get())
+        if (level != null && source != null && SparkCoreConfig.PLATFORM_COLLISIONS_ENABLED.get()) {
+            platformTerrain = PlatformTerrain(this, level, source, SparkCoreConfig.PLATFORM_CONTACT_IMPULSE_SCALE.get())
         }
         PhysicsRigidBody.logger2.setLevel(java.util.logging.Level.WARNING) // 防止创建log刷屏
         New6Dof.logger2.setLevel(java.util.logging.Level.WARNING)

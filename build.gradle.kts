@@ -591,14 +591,21 @@ tasks.named("runGameTestServer") {
     dependsOn(platformTests.classesTaskName)
     if (platformMode != null) {
         val dir = gameTestRunDir.get().asFile
-        val feedback = providers.gradleProperty("platformFeedback").orElse("true").get().toBooleanStrict()
+        val contactScale = providers.gradleProperty("platformContactImpulseScale").orElse("0.1").get().toDouble()
+        require(contactScale in 0.0..1.0) { "platformContactImpulseScale must be between 0 and 1" }
         doFirst {
             val world = dir.resolve("world").canonicalFile
             require(world.parentFile == dir.canonicalFile && world.name == "world")
             if (world.exists()) check(world.deleteRecursively())
             val config = dir.resolve("config/spark_core-common.toml")
             config.parentFile.mkdirs()
-            config.writeText("blockingGameTestPhysics=true\nmovingTerrain=true\nplatformFeedback=$feedback\n")
+            config.writeText("""
+                blockingGameTestPhysics = true
+
+                [movingPlatforms]
+                enableCollisions = true
+                contactImpulseScale = $contactScale
+            """.trimIndent() + "\n")
         }
     }
 }

@@ -15,6 +15,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.Vec3
 import net.neoforged.bus.api.SubscribeEvent
 import net.neoforged.fml.ModList
 import net.neoforged.neoforge.common.NeoForge
@@ -90,6 +91,39 @@ private object SablePlatforms : PlatformSource {
         dev.ryanhcode.sable.sublevel.water_occlusion.WaterOcclusionContainer.getContainer(level)
             ?.isOccluded(net.minecraft.world.phys.Vec3.atCenterOf(pos)) == true
 
+    /** 服务端主线程直接写入 Sable 动态刚体。暂停或静态管线拒绝本次请求。 */
+    override fun applyImpulse(level: ServerLevel, target: PlatformView, linear: Vec3, angular: Vec3): Boolean {
+        val system = SubLevelPhysicsSystem.get(level) ?: return false
+        if (system.paused || system.pipeline is StaticPhysicsPipeline) return false
+        val ship = target.instance as? ServerSubLevel ?: return false
+        return applyToShip(system, ship, target.frame, linear, angular, 1.0 / KG_PER_KPG)
+    }
+
+    /**
+     * 服务端主线程将世界冲量转到 Sable 刚体的局部坐标，校验质心与句柄。
+     * @param system 本维度物理系统
+     * @param ship 当前动态子世界
+     * @param current 计算力臂时使用的质心对应的当前位姿
+     * @param linear 世界线冲量，单位为 N·s
+     * @param angular 绕质心的世界角冲量，单位为 N·m·s
+     * @param scale 含 kg 到 kpg 换算的倍率
+     * @return 有效刚体已接收冲量时为 true
+     */
+    private fun applyToShip(system: SubLevelPhysicsSystem, ship: ServerSubLevel, current: PlatformFrame,
+                            linear: Vec3, angular: Vec3, scale: Double): Boolean {
+        if (scale <= 0.0 || ship.runtimeId == PhysicsPipelineBody.NULL_RUNTIME_ID) return false
+        val mass = ship.massTracker
+        val center = mass.centerOfMass ?: return false
+        if (mass.isInvalid || center.distanceSquared(current.localPivot.vector()) > 1e-10) return false
+        val handle = system.getPhysicsHandle(ship) ?: return false
+        if (!handle.isValid) return false
+        handle.applyLinearAndAngularImpulse(
+            current.toLocalDirection(linear).vector().mul(scale),
+            current.toLocalDirection(angular).vector().mul(scale)
+        )
+        return true
+    }
+
     /** 服务端主线程按维度注册物理步监听，返回对应的解绑操作。 */
     override fun listen(level: ServerLevel, reactions: PlatformReactions): () -> Unit {
         val listener = Feedback(level, reactions)
@@ -122,19 +156,13 @@ private object SablePlatforms : PlatformSource {
             for (impulse in batch) reactions.applySafely {
                 val frame = impulse.frame
                 val ship = container.getSubLevel(UUID.fromString(frame.id)) as? ServerSubLevel ?: return@applySafely
-                if (ship.runtimeId == PhysicsPipelineBody.NULL_RUNTIME_ID) return@applySafely
                 if (level.physicsLevelOrNull?.platformTerrain?.owns(frame.id, ship) != true) return@applySafely
                 val current = ship.view(level)?.frame ?: return@applySafely
                 if (!current.continuousFrom(frame, elapsed) || current.localPivot != frame.localPivot) return@applySafely
                 val mass = ship.massTracker
-                val center = mass.centerOfMass ?: return@applySafely
-                if (mass.isInvalid || center.distanceSquared(current.localPivot.vector()) > 1e-10) return@applySafely
-                val handle = system.getPhysicsHandle(ship) ?: return@applySafely
-                val scale = impulse.scale(mass.mass, mass.inverseInertiaTensor, current.rotation(), KG_PER_KPG)
-                if (handle.isValid && scale > 0.0) handle.applyLinearAndAngularImpulse(
-                    current.toLocalDirection(impulse.linear).vector().mul(scale),
-                    current.toLocalDirection(impulse.angular).vector().mul(scale)
-                )
+                val scale = impulse.scale(mass.mass, mass.inverseInertiaTensor, current.rotation(),
+                    KG_PER_KPG, reactions.contactScale)
+                applyToShip(system, ship, current, impulse.linear, impulse.angular, scale)
             }
         }
     }

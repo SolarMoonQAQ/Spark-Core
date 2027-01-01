@@ -111,6 +111,16 @@ internal interface PlatformSource {
     /** 主线程确认世界水体在平台内是否受到遮挡。仅有明确的密封信息时返回 true。 */
     fun sealed(level: Level, pos: BlockPos): Boolean
 
+    /**
+     * 服务端主线程提交一次显式冲量。
+     * @param level 目标所在的服务端维度
+     * @param target 已按标识核实的当前平台
+     * @param linear 世界线冲量，单位为 N·s
+     * @param angular 绕当前质心的世界角冲量，单位为 N·m·s
+     * @return 已施加或已交给平台物理线程时为 true
+     */
+    fun applyImpulse(level: ServerLevel, target: PlatformView, linear: Vec3, angular: Vec3): Boolean
+
     /** 服务端主线程注册该维度的反馈消费者，返回卸载时调用的解绑操作。 */
     fun listen(level: ServerLevel, reactions: PlatformReactions): () -> Unit
 }
@@ -137,7 +147,7 @@ class PlatformHit internal constructor(val frame: PlatformFrame, val localHit: B
     }
 }
 
-/** 主线程查询入口。查询与物理激活范围无关，未安装平台模组时可直接调用。 */
+/** 主线程平台查询与施力入口。查询与物理激活范围无关，未安装平台模组时可直接调用。 */
 object MovingPlatforms {
     @Volatile
     @get:JvmSynthetic
@@ -154,6 +164,29 @@ object MovingPlatforms {
     @JvmSynthetic
     internal fun initialize() {
         source = guarded { platformSource() }
+    }
+
+    /**
+     * 服务端主线程向动态平台施加一次偏心冲量。按当前质心计算力臂，独立于地形采样、接触倍率和接触限幅。
+     * @param level 目标所在的服务端维度
+     * @param platform 用于定位目标的平台快照，可取自射线命中或支撑查询
+     * @param worldPosition 世界作用点，单位为格
+     * @param impulse 施加给平台的世界线冲量，单位为 N·s，无需乘步长或换算引擎质量单位
+     * @return 引擎已接受或已入队时为 true。异步执行前目标失效可丢弃，调用方不应重复提交。
+     *         非主线程、无效输入、静态或不支持受力的平台返回 false。
+     */
+    @JvmStatic
+    fun applyImpulseAt(level: ServerLevel, platform: PlatformFrame, worldPosition: Vec3, impulse: Vec3): Boolean {
+        if (!level.server.isSameThread || platform.entityId != null) return false
+        val magnitudeSquared = impulse.lengthSqr()
+        if (!worldPosition.lengthSqr().isFinite() || !magnitudeSquared.isFinite() || magnitudeSquared <= 0.0) return false
+        val adapter = source ?: return false
+        return guarded {
+            val target = adapter.byId(level, platform.id) ?: return@guarded false
+            if (!target.frame.samePlatform(platform)) return@guarded false
+            val angular = worldPosition.subtract(target.frame.worldPivot).cross(impulse)
+            angular.lengthSqr().isFinite() && adapter.applyImpulse(level, target, impulse, angular)
+        } == true
     }
 
     /** 主线程隔离可选模组查询，接口链接故障与本次查询异常独立报告。 */

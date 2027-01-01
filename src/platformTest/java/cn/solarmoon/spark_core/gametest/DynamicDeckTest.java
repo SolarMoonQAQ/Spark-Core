@@ -45,6 +45,47 @@ public final class DynamicDeckTest {
     }
 
     /**
+     * 服务端主线程向自由下落且无 Bullet 载荷的甲板施加一次模拟爆炸冲量，检查世界位移、转向和速度。
+     * @param helper 本次测试场地
+     */
+    @GameTest(template = "empty_platform", batch = "sparkDeckExplosion", timeoutTicks = 180)
+    public static void explosionImpulse(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = assemble(level, new BlockPos(39, 180, 5));
+        var sequence = helper.startSequence();
+        sequence.thenWaitUntil(() -> {
+            var frame = MovingPlatforms.frameAt(level, anchor);
+            helper.assertTrue(frame != null && frame.getVelocity().y < -0.05, "目标未进入自由落体");
+        }).thenExecute(() -> {
+            var frame = MovingPlatforms.frameAt(level, anchor);
+            var ship = (ServerSubLevel) SubLevelContainer.getContainer(level).getSubLevel(UUID.fromString(frame.getId()));
+            double massKg = ship.getMassTracker().getMass() * 1000.0;
+            var center = frame.getWorldPivot();
+            var point = center.add(RIGHT);
+            // 质心以东一格处沿 +Z 冲击。预期平移增速 3 m/s，转轴为 -Y。
+            var impulse = new Vec3(0, 0, 3.0 * massKg);
+            double expectedSpin = -impulse.z * ship.getMassTracker().getInverseInertiaTensor().m11() / 1000.0;
+            helper.assertTrue(!MovingPlatforms.applyImpulseAt(level, frame, point, Vec3.ZERO)
+                    && !MovingPlatforms.applyImpulseAt(level, frame, point, new Vec3(Double.NaN, 0, 0)),
+                    "无效冲量被接收");
+            helper.assertTrue(MovingPlatforms.applyImpulseAt(level, frame, point, impulse), "动态船未接受爆炸冲量");
+            helper.startSequence().thenWaitUntil(() -> {
+                var live = frame.refresh(level);
+                helper.assertTrue(live != null && live.getWorldPivot().z - center.z > 0.2,
+                        "爆炸后船体未沿 +Z 移动");
+            }).thenExecute(() -> {
+                var live = frame.refresh(level);
+                double dv = live.getVelocity().z - frame.getVelocity().z;
+                double spin = live.getAngularVelocity().y;
+                double tilt = live.toWorldDirection(RIGHT).z;
+                helper.assertTrue(Math.abs(dv - 3.0) < 0.3, "显式冲量未全量交付一次，Δv=" + dv);
+                helper.assertTrue(spin < -1.0 && tilt > 0.05 && Math.abs(spin - expectedSpin) < Math.abs(expectedSpin) * 0.1,
+                        "偏心爆炸转动异常，ω=" + spin + " 预期=" + expectedSpin + " tilt=" + tilt);
+            }).thenSucceed();
+        });
+    }
+
+    /**
      * 主线程等待双船自由下落，再布置冲击。
      * @param helper 本次测试场地
      * @param pause 是否在冲击期间暂停本维度的 Sable 求解
@@ -97,7 +138,10 @@ public final class DynamicDeckTest {
         var ball = new AtomicReference<PhysicsRigidBody>();
         var touched = new AtomicBoolean();
         var system = dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem.get(level);
-        if (pause) system.setPaused(true);
+        if (pause) {
+            system.setPaused(true);
+            helper.assertTrue(!MovingPlatforms.applyImpulseAt(level, a, p, RIGHT), "暂停时接受了显式冲量");
+        }
         physics.submitImmediateTask(PPhase.PRE, () -> {
             var body = new PhysicsRigidBody(new SphereCollisionShape(0.25f), 60f);
             body.setCollisionGroup(CollisionGroups.PHYSICS_BODY);
@@ -145,11 +189,13 @@ public final class DynamicDeckTest {
                 if (step == 24) {
                     helper.assertTrue(touched.get(), "未发生偏心冲击");
                     helper.assertTrue(drift.y < -0.05, "对照船没有进入自由运动");
-                    if (!pause && cn.solarmoon.spark_core.SparkCoreConfig.getPLATFORM_FEEDBACK().get()) {
+                    double scale = cn.solarmoon.spark_core.SparkCoreConfig.getPLATFORM_CONTACT_IMPULSE_SCALE().get();
+                    if (!pause && scale > 0.0) {
                         // 60 kg 的球以 8 m/s 撞击，名义动量为 0.48 kpg·m/s。允许接触回弹和自由落体中的阻力衰减。
                         var ship = (ServerSubLevel) SubLevelContainer.getContainer(level).getSubLevel(UUID.fromString(a.getId()));
                         double momentum = -dv * ship.getMassTracker().getMass();
-                        helper.assertTrue(momentum > 0.24 && momentum < 0.96, "船体竖直动量与 60 kg 弹体的冲击量级不符");
+                        helper.assertTrue(momentum > 0.24 * scale && momentum < 0.96 * scale,
+                                "60 kg 弹体的反馈量级异常，倍率=" + scale + " 船体动量=" + momentum);
                         helper.assertTrue(dy < -1e-4 && tilt < -1e-4 && dv < -1e-4 && spin < -1e-4 && Math.abs(spin) < 1.0, "载荷应使船体向下移动并绕负 Z 轴转动");
                     } else {
                         helper.assertTrue(Math.abs(dy) < 1e-4 && Math.abs(tilt) < 1e-4 && Math.abs(dv) < 1e-4 && Math.abs(spin) < 1e-4,
