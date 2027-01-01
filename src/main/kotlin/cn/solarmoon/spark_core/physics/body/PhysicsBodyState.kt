@@ -5,7 +5,6 @@ import cn.solarmoon.spark_core.physics.toVec3
 import com.jme3.bounding.BoundingBox
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.math.Matrix3f
-import com.jme3.math.Transform
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
 import net.minecraft.world.phys.AABB
@@ -45,6 +44,7 @@ class PhysicsBodyState(
     var absoluteLocation: Vec3 = body.getPhysicsLocationDp(dpScratch).toVec3()
         private set
 
+    /** 主线程在物理空闲窗口或独占构造期同步位姿和边界。 */
     fun update() {
         lastTransform = transform
         transform = body.getTransform(null)

@@ -4,6 +4,7 @@ import cn.solarmoon.spark_core.SparkCoreConfig
 import cn.solarmoon.spark_core.api.physicsLevel
 import cn.solarmoon.spark_core.api.processTasks
 import cn.solarmoon.spark_core.event.PhysicsLevelInitEvent
+import cn.solarmoon.spark_core.event.PhysicsInputEvent
 import cn.solarmoon.spark_core.mixin_interface.ILevelMixin
 import cn.solarmoon.spark_core.util.PPhase
 import cn.solarmoon.spark_core.util.TaskSubmitOffice
@@ -59,15 +60,18 @@ object PhysicsLevelApplier {
         }
     }
 
-    @SubscribeEvent(priority = EventPriority.HIGH)
+    /** 维度主线程同步接收当刻输入，再交付任务并请求物理步。 */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     private fun mcLevelTask(event: LevelTickEvent.Pre) {
         val level = event.level
+        NeoForge.EVENT_BUS.post(PhysicsInputEvent(level))
         level.processTasks(PPhase.ALL)
         level.processTasks(PPhase.PRE)
         event.level.physicsLevel.requestStep()
     }
 
-    @SubscribeEvent(priority = EventPriority.HIGH)
+    /** 维度主线程在业务结算前交付当刻已排队的结果。 */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     private fun mcLevelTask(event: LevelTickEvent.Post) {
         val level = event.level
         level.processTasks(PPhase.ALL)

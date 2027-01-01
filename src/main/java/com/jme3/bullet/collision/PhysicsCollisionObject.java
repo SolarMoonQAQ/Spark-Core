@@ -87,6 +87,14 @@ abstract public class PhysicsCollisionObject extends NativePhysicsObject impleme
         return state == null ? initializeBodyState() : state;
     }
 
+    /**
+     * 主线程仅访问已建立的采样缓存，避免首次查询触发原生位姿读取。
+     * @return 刚体状态，尚未初始化时返回 null
+     */
+    public final PhysicsBodyState getBodyStateOrNull() {
+        return bodyState;
+    }
+
     private synchronized PhysicsBodyState initializeBodyState() {
         if (bodyState == null) bodyState = new PhysicsBodyState(this);
         return bodyState;
