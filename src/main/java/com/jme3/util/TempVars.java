@@ -31,6 +31,7 @@
  */
 package com.jme3.util;
 
+import com.jme3.math.Matrix3f;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Vector3f;
 
@@ -141,6 +142,8 @@ public class TempVars {
      * auxiliary Vector3f
      */
     public final Vector3f vect2 = new Vector3f();
+    /** 本次借用期间用于计算包围盒的旋转矩阵。 */
+    public final Matrix3f tempMat3 = new Matrix3f();
     /**
      * General quaternions.
      */

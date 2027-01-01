@@ -41,6 +41,7 @@ import com.jme3.bullet.CollisionSpace;
 import com.jme3.bullet.NativePhysicsObject;
 import com.jme3.bullet.collision.shapes.CollisionShape;
 import com.jme3.math.*;
+import com.jme3.util.TempVars;
 import com.simsilica.mathd.Matrix3d;
 import com.simsilica.mathd.Quatd;
 import com.simsilica.mathd.Vec3d;
@@ -276,25 +277,31 @@ abstract public class PhysicsCollisionObject extends NativePhysicsObject impleme
      * or a new instance)
      */
     public BoundingBox boundingBox(BoundingBox storeResult) {
-        BoundingBox result
-                = (storeResult == null) ? new BoundingBox() : storeResult;
-
-        Vector3f translation = getPhysicsLocation(null);
-        Matrix3f rotation = getPhysicsRotationMatrix(null);
-        collisionShape.boundingBox(translation, rotation, result);
-
-        return result;
+        return readBounds(storeResult, true);
     }
 
     public BoundingBox boundingBoxWithoutRecalculate(BoundingBox storeResult) {
-        BoundingBox result
-                = (storeResult == null) ? new BoundingBox() : storeResult;
+        return readBounds(storeResult, false);
+    }
 
-        Vector3f translation = getPhysicsLocation(null);
-        Matrix3f rotation = getPhysicsRotationMatrix(null);
-        collisionShape.boundingBoxWithoutRecalculate(translation, rotation, result);
-
-        return result;
+    /**
+     * 物理线程或物理空闲期的主线程按当前位姿读取包围盒。
+     *
+     * @param storeResult 输出盒，为 null 时创建独立结果
+     * @param recalculate 是否先刷新形状的局部包围盒
+     * @return 物理空间中的轴对齐包围盒，单位为格
+     */
+    private BoundingBox readBounds(BoundingBox storeResult, boolean recalculate) {
+        TempVars vars = TempVars.get();
+        try {
+            Vector3f translation = getPhysicsLocation(vars.vect1);
+            Matrix3f rotation = getPhysicsRotationMatrix(vars.tempMat3);
+            return recalculate
+                    ? collisionShape.boundingBox(translation, rotation, storeResult)
+                    : collisionShape.boundingBoxWithoutRecalculate(translation, rotation, storeResult);
+        } finally {
+            vars.release();
+        }
     }
 
     /**

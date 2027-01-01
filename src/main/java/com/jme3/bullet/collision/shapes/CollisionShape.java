@@ -38,6 +38,7 @@ import com.jme3.math.Matrix3f;
 import com.jme3.math.Quaternion;
 import com.jme3.math.Transform;
 import com.jme3.math.Vector3f;
+import com.jme3.util.TempVars;
 import com.simsilica.mathd.Vec3d;
 import jme3utilities.Validate;
 import jme3utilities.math.MyVector3f;
@@ -140,36 +141,40 @@ abstract public class CollisionShape extends NativePhysicsObject {
      */
     public BoundingBox boundingBox(
             Vector3f translation, Matrix3f rotation, BoundingBox storeResult) {
-        Validate.finite(translation, "translation");
-        Validate.nonNull(rotation, "rotation");
-        BoundingBox result
-                = (storeResult == null) ? new BoundingBox() : storeResult;
-
-        recalculateAabb();
-
-        long shapeId = nativeId();
-        Vector3f maxima = new Vector3f();
-        Vector3f minima = new Vector3f();
-        getAabb(shapeId, translation, rotation, minima, maxima);
-        result.setMinMax(minima, maxima);
-
-        return result;
+        return readBounds(translation, rotation, storeResult, true);
     }
 
     public BoundingBox boundingBoxWithoutRecalculate(
             Vector3f translation, Matrix3f rotation, BoundingBox storeResult) {
+        return readBounds(translation, rotation, storeResult, false);
+    }
+
+    /**
+     * 物理线程或物理空闲期的主线程读取边界。临时端点按调用层级借用，结果由调用方持有。
+     *
+     * @param translation 平移量，单位为格，分量须有限
+     * @param rotation 非空旋转矩阵
+     * @param storeResult 输出盒，为 null 时创建独立结果
+     * @param recalculate 是否先刷新形状的局部包围盒
+     * @return 包含碰撞边距的轴对齐包围盒
+     */
+    private BoundingBox readBounds(Vector3f translation, Matrix3f rotation,
+            BoundingBox storeResult, boolean recalculate) {
         Validate.finite(translation, "translation");
         Validate.nonNull(rotation, "rotation");
+        if (recalculate) {
+            recalculateAabb();
+        }
         BoundingBox result
                 = (storeResult == null) ? new BoundingBox() : storeResult;
-
-        long shapeId = nativeId();
-        Vector3f maxima = new Vector3f();
-        Vector3f minima = new Vector3f();
-        getAabb(shapeId, translation, rotation, minima, maxima);
-        result.setMinMax(minima, maxima);
-
-        return result;
+        TempVars vars = TempVars.get();
+        try {
+            getAabb(nativeId(), translation, rotation, vars.vect1, vars.vect2);
+            result.setMinMax(vars.vect1, vars.vect2);
+            return result;
+        } finally {
+            vars.release();
+        }
     }
 
     /**
@@ -184,21 +189,13 @@ abstract public class CollisionShape extends NativePhysicsObject {
      */
     public BoundingBox boundingBox(Vector3f translation, Quaternion rotation,
             BoundingBox storeResult) {
-        Validate.finite(translation, "translation");
         Validate.nonNull(rotation, "rotation");
-        BoundingBox result
-                = (storeResult == null) ? new BoundingBox() : storeResult;
-
-        recalculateAabb();
-
-        long shapeId = nativeId();
-        Matrix3f basisMatrix = new Matrix3f().set(rotation);
-        Vector3f maxima = new Vector3f();
-        Vector3f minima = new Vector3f();
-        getAabb(shapeId, translation, basisMatrix, minima, maxima);
-        result.setMinMax(minima, maxima);
-
-        return result;
+        TempVars vars = TempVars.get();
+        try {
+            return readBounds(translation, vars.tempMat3.set(rotation), storeResult, true);
+        } finally {
+            vars.release();
+        }
     }
 
     /**
