@@ -6,6 +6,7 @@ import cn.solarmoon.spark_core.physics.body.CollisionGroups.PROJECTILE
 import cn.solarmoon.spark_core.physics.level.WorldSnapshot
 import cn.solarmoon.spark_core.physics.query.QueryBroadphase
 import cn.solarmoon.spark_core.physics.query.QueryIndexMode
+import com.jme3.bounding.BoundingBox
 import com.jme3.bullet.collision.PhysicsRayTestResult
 import com.jme3.bullet.collision.PhysicsSweepTestResult
 import com.jme3.bullet.collision.shapes.BoxCollisionShape
@@ -33,6 +34,46 @@ import kotlin.random.Random
 
 class WorldSnapshotQueryTest {
     private val distantBounds = AABB(100.0, 100.0, 100.0, 101.0, 101.0, 101.0)
+
+    @Test
+    fun `共享形状的嵌套查询互不覆盖且跨帧持有的包围盒保持独立`() {
+        val shape = BoxCollisionShape(1f, 2f, 3f)
+        val outer = PhysicsRigidBody(shape, 1f)
+        val inner = PhysicsRigidBody(shape, 1f)
+        outer.setPhysicsLocation(Vector3f(5f, 6f, 7f))
+        inner.setPhysicsLocation(Vector3f(-8f, -9f, -10f))
+        val held = outer.boundingBox(null)
+        val store = object : BoundingBox() {
+            override fun setMinMax(min: Vector3f, max: Vector3f) {
+                val other = inner.boundingBoxWithoutRecalculate(null)
+                assertEquals(Vector3f(-8f, -9f, -10f), other.getCenter(null))
+                super.setMinMax(min, max)
+            }
+        }
+        assertSame(store, outer.boundingBoxWithoutRecalculate(store))
+        assertEquals(Vector3f(4f, 4f, 4f), store.getMin(null))
+        assertEquals(Vector3f(6f, 8f, 10f), store.getMax(null))
+        outer.setPhysicsLocation(Vector3f(20f, 0f, 0f))
+        assertEquals(Vector3f(20f, 0f, 0f), outer.boundingBox(null).getCenter(null))
+        assertEquals(Vector3f(5f, 6f, 7f), held.getCenter(null))
+    }
+
+    @Test
+    fun `写入包围盒失败后可继续读取旋转形状与刚体边界`() {
+        val shape = BoxCollisionShape(1f, 2f, 3f)
+        val rigid = PhysicsRigidBody(shape, 1f)
+        val failing = object : BoundingBox() {
+            override fun setMinMax(min: Vector3f, max: Vector3f) = throw IllegalStateException()
+        }
+        repeat(6) {
+            assertThrows(IllegalStateException::class.java) { rigid.boundingBoxWithoutRecalculate(failing) }
+        }
+        val turn = Quaternion().fromAngleNormalAxis((Math.PI / 2).toFloat(), Vector3f.UNIT_Y)
+        val box = shape.boundingBox(Vector3f(), turn, null)
+        assertEquals(3f, box.xExtent, 1e-5f)
+        assertEquals(1f, box.zExtent, 1e-5f)
+        assertEquals(Vector3f(1f, 2f, 3f), rigid.boundingBox(null).getMax(null))
+    }
 
     @Test
     fun `重启清空旧代理但保留各组索引配置`() = withSnapshot { snapshot ->
