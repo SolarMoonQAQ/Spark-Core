@@ -7,11 +7,14 @@ import cn.solarmoon.spark_core.physics.level.PhysicsLevel
 import cn.solarmoon.spark_core.util.PPhase
 import cn.solarmoon.spark_core.util.TaskSubmitOffice
 import com.jme3.bullet.collision.PhysicsCollisionObject
+import io.github.sweetzonzi.voxel_carve.api.TerrainVoxelDamage
+import io.github.sweetzonzi.voxel_carve.api.VoxelRaySlice
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.BlockGetter
+import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.LevelChunk
@@ -19,6 +22,7 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.VoxelShape
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +47,7 @@ internal class PlatformView(
         val window = bounds.inflate(1.0)
         val start = frame.toLocal(if (window.distanceToSqr(from) == 0.0) from else window.clip(from, to).orElse(null) ?: return null)
         val end = frame.toLocal(if (window.distanceToSqr(to) == 0.0) to else window.clip(to, from).orElse(null) ?: return null)
+        val clipContext = ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty())
         var x = Int.MIN_VALUE
         var z = Int.MIN_VALUE
         var current: LevelChunk? = null
@@ -55,7 +60,7 @@ internal class PlatformView(
             val state = current?.getBlockState(pos) ?: return@traverseBlocks null
             if (state.isAir || ignore.test(state)) return@traverseBlocks null
             val shape = try {
-                state.getCollisionShape(level, pos)
+                clipContext.getBlockShape(state, level, pos)
             } catch (error: Exception) {
                 MovingPlatforms.warn("方块碰撞形状", "$state @ $pos", error)
                 return@traverseBlocks null
@@ -63,10 +68,59 @@ internal class PlatformView(
                 MovingPlatforms.warn("方块接口链接", "$state @ $pos", error)
                 return@traverseBlocks null
             }
-            val hit = shape.clip(start, end, pos.immutable()) ?: return@traverseBlocks null
+            val hit = level.clipWithInteractionOverride(start, end, pos.immutable(), shape, state) ?: return@traverseBlocks null
             PlatformHit(frame, hit, state)
         }, { null })
     }
+
+    /**
+     * 主线程在区块平台的存储空间按 16³ 微体素切片遍历，裁剪线段到平台包围盒并逐格核实区块归属。
+     */
+    fun walkSlices(level: Level, from: Vec3, to: Vec3, probeRadius: Float, visitor: PlatformSliceVisitor) {
+        val margin = 1.0 + probeRadius.coerceAtLeast(0f).toDouble()
+        val window = bounds.inflate(margin)
+        val clippedStart = if (window.distanceToSqr(from) == 0.0) from else window.clip(from, to).orElse(null) ?: return
+        val clippedEnd = if (window.distanceToSqr(to) == 0.0) to else window.clip(to, from).orElse(null) ?: return
+        if (clippedStart.distanceToSqr(clippedEnd) <= 1e-12) return
+        val offset = from.distanceTo(clippedStart)
+        val localStart = frame.toLocal(clippedStart)
+        val localEnd = frame.toLocal(clippedEnd)
+        var cachedX = Int.MIN_VALUE
+        var cachedZ = Int.MIN_VALUE
+        var cachedOwned = false
+        TerrainVoxelDamage.walkSolidSlices(level, localStart, localEnd, probeRadius) { slice ->
+            var owned = false
+            val count = slice.entryCount()
+            for (i in 0 until count) {
+                val bp = slice.blockPos(i)
+                val cx = bp.x shr 4
+                val cz = bp.z shr 4
+                if (cx != cachedX || cz != cachedZ) {
+                    cachedX = cx
+                    cachedZ = cz
+                    cachedOwned = MovingPlatforms.guarded { chunk(cx, cz) } != null
+                }
+                if (cachedOwned) {
+                    owned = true
+                    break
+                }
+            }
+            if (!owned) true else visitor.visit(frame, offset, localStart, localEnd, slice)
+        }
+    }
+}
+
+/** 主线程遍历区块平台 16³ 微体素切片的回调接口。 */
+fun interface PlatformSliceVisitor {
+    /**
+     * @param frame 当前区块平台快照（{@code frame.entityId == null}）
+     * @param worldDistanceOffset 裁剪起点相对原始射线起点的世界距离（格）
+     * @param localStart 裁剪起点在平台局部存储空间的坐标（格）
+     * @param localEnd 裁剪终点在平台局部存储空间的坐标（格）
+     * @param slice 当前局部微体素切片
+     * @return 返回 false 提前终止当前平台的切片遍历
+     */
+    fun visit(frame: PlatformFrame, worldDistanceOffset: Double, localStart: Vec3, localEnd: Vec3, slice: VoxelRaySlice): Boolean
 }
 
 /** 主线程按装置本地坐标冻结方块和碰撞形状。位姿每刻更新，方块表仅在结构失效时重建。 */
@@ -489,5 +543,65 @@ object MovingPlatforms {
         val hit = clip(level, from, limit.location, ignore) ?: return null
         // 船厂坐标可达数千万格，往返变换的浮点误差不能让共面命中抢占已有结果。
         return hit.takeIf { limit.type == HitResult.Type.MISS || from.distanceTo(it.location) + 1e-7 < from.distanceTo(limit.location) }
+    }
+
+    /**
+     * 主线程沿世界线段遍历所有相交区块平台（Sable / VS2）上的 16³ 实心微体素切片。
+     * 自动裁剪线段到各平台包围盒并核实区块归属，不访问实体装置。
+     *
+     * @param level 所属维度
+     * @param from 世界起点，单位为格
+     * @param to 世界终点，单位为格
+     * @param probeRadius 探测截面半径，单位为格（非负）
+     * @param visitor 切片回调
+     */
+    @JvmStatic
+    fun walkStorageSlices(
+        level: Level,
+        from: Vec3,
+        to: Vec3,
+        probeRadius: Float,
+        visitor: PlatformSliceVisitor
+    ) {
+        val adapter = source ?: return
+        val length2 = from.distanceToSqr(to)
+        if (!length2.isFinite() || length2 == 0.0) return
+        val pad = 1e-6 + probeRadius.coerceAtLeast(0f).toDouble()
+        val bounds = AABB(from, to).inflate(pad)
+        guarded { adapter.intersecting(level, bounds) }?.forEach { view ->
+            view.walkSlices(level, from, to, probeRadius, visitor)
+        }
+    }
+
+    /**
+     * 主线程仅检测实体装置（如 Create 装置）的碰撞形状，不访问区块平台（Sable / VS2）。
+     * 与 [walkStorageSlices] 配合使用，避免区块平台与实体装置重复检测或互相遮蔽。
+     *
+     * @param level 所属维度
+     * @param from 世界起点，单位为格
+     * @param to 世界终点，单位为格
+     * @param ignore 返回 true 的方块跳过并继续检测
+     * @return 最近的实体装置命中，未命中时返回 null
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun clipContraptions(level: Level, from: Vec3, to: Vec3, ignore: Predicate<BlockState> = Predicate { false }): PlatformHit? {
+        val views = contraptions?.get(level) ?: return null
+        if (views.isEmpty()) return null
+        val length2 = from.distanceToSqr(to)
+        if (!length2.isFinite() || length2 == 0.0) return null
+        val bounds = AABB(from, to).inflate(1e-6)
+        var nearest: PlatformHit? = null
+        var distance = Double.POSITIVE_INFINITY
+        for (view in views.values) {
+            if (!view.bounds.intersects(bounds)) continue
+            val hit = view.clip(from, to, ignore) ?: continue
+            val d = hit.location.distanceToSqr(from)
+            if (d < distance) {
+                distance = d
+                nearest = hit
+            }
+        }
+        return nearest
     }
 }

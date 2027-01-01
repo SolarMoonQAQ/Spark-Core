@@ -10,8 +10,10 @@ import cn.solarmoon.spark_core.util.toBQuaternion
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import com.jme3.bullet.collision.shapes.CompoundCollisionShape
 import com.jme3.bullet.objects.PhysicsRigidBody
+import io.github.sweetzonzi.voxel_carve.api.VoxelMath
 import io.github.sweetzonzi.voxel_carve.api.async.VoxelCarveCollector
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
 import net.minecraft.server.level.ServerLevel
@@ -33,6 +35,17 @@ internal class PlatformGeometry(
     private val merged: List<BlockMerger.MergedBox>
     val center = Vec3(pos.minBlockX() + 8.0, pos.minBlockY() + 8.0, pos.minBlockZ() + 8.0)
     val empty get() = merged.isEmpty() && complex == null
+
+    /** 主线程同步下来的 16³ 微体素空洞掩码（仅在空闲窗口替换）。 */
+    @Volatile
+    private var syncedMainHoles: Int2ObjectOpenHashMap<LongArray>? =
+        VoxelCarveCollector.copySectionHoleMasks(level, pos)
+
+    /** 物理线程独占的本步预测性挖掘空洞掩码，下轮空闲窗口排空后清零。 */
+    private var pendingPhysicsHoles: Int2ObjectOpenHashMap<LongArray>? = null
+
+    /** 物理线程独占的本步预测性崩塌方块索引，供同步后续射线立即可见。 */
+    private var removedBlocks: IntOpenHashSet? = null
 
     init {
         val cursor = BlockPos.MutableBlockPos()
@@ -81,9 +94,91 @@ internal class PlatformGeometry(
         return true
     }
 
-    /** 物理线程按已定位的节读取方块快照，空气返回 null。 */
-    fun stateAt(block: BlockPos): BlockState? =
-        states[(block.x and 15) + ((block.y and 15) shl 4) + ((block.z and 15) shl 8)]
+    /** 物理线程按已定位的节读取方块快照，空气或已预测崩塌返回 null。 */
+    fun stateAt(block: BlockPos): BlockState? {
+        val idx = (block.x and 15) + ((block.y and 15) shl 4) + ((block.z and 15) shl 8)
+        if (isRemovedAtIndex(idx)) return null
+        return states[idx]
+    }
+
+    internal fun stateAtIndex(blockLocalIndex: Int): BlockState? {
+        if (isRemovedAtIndex(blockLocalIndex)) return null
+        return states[blockLocalIndex]
+    }
+
+    internal fun hasVoxelDamageAtIndex(blockLocalIndex: Int): Boolean {
+        val main = syncedMainHoles
+        if (main != null && main.containsKey(blockLocalIndex)) return true
+        val pending = pendingPhysicsHoles
+        return pending != null && pending.containsKey(blockLocalIndex)
+    }
+
+    internal fun isVoxelHoleBitSet(blockLocalIndex: Int, voxelIndex: Int): Boolean {
+        val word = voxelIndex ushr 6
+        val bit = 1L shl (voxelIndex and 63)
+        val mainMask = syncedMainHoles?.get(blockLocalIndex)
+        if (mainMask != null && (mainMask[word] and bit) != 0L) return true
+        val pendingMask = pendingPhysicsHoles?.get(blockLocalIndex)
+        return pendingMask != null && (pendingMask[word] and bit) != 0L
+    }
+
+    internal fun getSyncedMainMask(blockLocalIndex: Int): LongArray? = syncedMainHoles?.get(blockLocalIndex)
+
+    internal fun getPendingPhysicsMask(blockLocalIndex: Int): LongArray? = pendingPhysicsHoles?.get(blockLocalIndex)
+
+    internal fun mergePendingPhysicsCarve(
+        blockLocalIndex: Int,
+        deltaMask: LongArray,
+        originalSolid: LongArray
+    ): Int {
+        val mainMask = syncedMainHoles?.get(blockLocalIndex)
+        var pendingMap = pendingPhysicsHoles
+        var pendingMask = pendingMap?.get(blockLocalIndex)
+        var newlyCarved = 0
+        for (w in 0 until VoxelMath.WORD_COUNT) {
+            val effective = deltaMask[w] and originalSolid[w]
+            if (effective == 0L) continue
+            val existing = (mainMask?.get(w) ?: 0L) or (pendingMask?.get(w) ?: 0L)
+            val added = effective and existing.inv()
+            if (added != 0L) {
+                if (pendingMap == null) {
+                    pendingMap = Int2ObjectOpenHashMap()
+                    pendingPhysicsHoles = pendingMap
+                }
+                if (pendingMask == null) {
+                    pendingMask = LongArray(VoxelMath.WORD_COUNT)
+                    pendingMap.put(blockLocalIndex, pendingMask)
+                }
+                pendingMask[w] = pendingMask[w] or added
+                newlyCarved += java.lang.Long.bitCount(added)
+            }
+        }
+        return newlyCarved
+    }
+
+    internal fun markRemovedAtIndex(blockLocalIndex: Int) {
+        val removed = removedBlocks ?: IntOpenHashSet(4).also { removedBlocks = it }
+        removed.add(blockLocalIndex)
+    }
+
+    internal fun isRemovedAtIndex(blockLocalIndex: Int): Boolean {
+        val removed = removedBlocks
+        return removed != null && removed.contains(blockLocalIndex)
+    }
+
+    internal fun hasPendingPhysicsEdits(): Boolean {
+        val pending = pendingPhysicsHoles
+        if (pending != null && !pending.isEmpty()) return true
+        val removed = removedBlocks
+        return removed != null && !removed.isEmpty()
+    }
+
+    /** 主线程空闲窗口：替换权威空洞快照并清空上一帧物理预测累积。 */
+    internal fun replaceSyncedMainHoles(newMainHoles: Int2ObjectOpenHashMap<LongArray>?) {
+        syncedMainHoles = newMainHoles
+        pendingPhysicsHoles?.clear()
+        removedBlocks?.clear()
+    }
 
     /**
      * 物理线程首次查询时将半格合并盒投影到 32×32 列，每列一个整数，低位对应节底。
@@ -189,7 +284,8 @@ class PlatformSection internal constructor(
     }
 
     /** 物理线程优先复用当前节，跨节时按存储坐标定位并核对平台身份。 */
-    private fun geometryAt(x: Int, y: Int, z: Int): PlatformGeometry? {
+    @JvmSynthetic
+    internal fun geometryAt(x: Int, y: Int, z: Int): PlatformGeometry? {
         val sx = x shr 4
         val sy = y shr 4
         val sz = z shr 4
