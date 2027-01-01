@@ -86,6 +86,55 @@ public final class DynamicDeckTest {
     }
 
     /**
+     * 服务端主线程给同形双船施加相反的角冲量，仅第二艘附加线冲量。用自由落体对消重力。
+     * @param helper 本次测试场地
+     */
+    @GameTest(template = "empty_platform", batch = "sparkDeckTorque", timeoutTicks = 180)
+    public static void torqueImpulse(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var first = assemble(level, new BlockPos(55, 180, 5));
+        var second = assemble(level, new BlockPos(55, 180, 11));
+        var sequence = helper.startSequence();
+        sequence.thenWaitUntil(() -> {
+            var a = MovingPlatforms.frameAt(level, first);
+            var b = MovingPlatforms.frameAt(level, second);
+            helper.assertTrue(a != null && b != null && a.getVelocity().y < -0.05 && b.getVelocity().y < -0.05,
+                    "双船未进入自由落体");
+        }).thenExecute(() -> {
+            var a = MovingPlatforms.frameAt(level, first);
+            var b = MovingPlatforms.frameAt(level, second);
+            var ship = (ServerSubLevel) SubLevelContainer.getContainer(level).getSubLevel(UUID.fromString(a.getId()));
+            double inertiaY = 1000.0 / ship.getMassTracker().getInverseInertiaTensor().m11();
+            double massKg = ship.getMassTracker().getMass() * 1000.0;
+            var angular = new Vec3(0, 2.0 * inertiaY, 0);
+            var invalid = new Vec3(0, Double.NaN, 0);
+            helper.assertTrue(!MovingPlatforms.applyTorqueImpulse(level, a, Vec3.ZERO)
+                    && !MovingPlatforms.applyImpulse(level, a, RIGHT, invalid)
+                    && !MovingPlatforms.applyImpulse(level, a, invalid, angular), "无效冲量被接收");
+            helper.assertTrue(MovingPlatforms.applyTorqueImpulse(level, a, angular), "纯角冲量未被接收");
+            helper.assertTrue(MovingPlatforms.applyImpulse(level, b, RIGHT.scale(3.0 * massKg), angular.scale(-1)),
+                    "组合冲量未被接收");
+            helper.startSequence().thenWaitUntil(() -> {
+                var spin = a.refresh(level);
+                var moving = b.refresh(level);
+                helper.assertTrue(spin != null && moving != null && spin.toWorldDirection(RIGHT).z < -0.05
+                        && moving.toWorldDirection(RIGHT).z > 0.05, "双船未按相反方向转动");
+            }).thenExecute(() -> {
+                var spin = a.refresh(level);
+                var moving = b.refresh(level);
+                var dv = moving.getVelocity().subtract(spin.getVelocity());
+                helper.assertTrue(spin.getVelocity().horizontalDistance() < 1e-4
+                        && spin.getWorldPivot().subtract(a.getWorldPivot()).horizontalDistance() < 1e-4,
+                        "纯角冲量引入了水平平移");
+                helper.assertTrue(dv.distanceTo(RIGHT.scale(3.0)) < 0.3, "组合冲量的相对速度异常，Δv=" + dv);
+                helper.assertTrue(spin.getAngularVelocity().distanceTo(new Vec3(0, 2, 0)) < 0.2
+                        && moving.getAngularVelocity().distanceTo(new Vec3(0, -2, 0)) < 0.2,
+                        "角冲量交付异常，双船角速度为 " + spin.getAngularVelocity() + " 和 " + moving.getAngularVelocity());
+            }).thenSucceed();
+        });
+    }
+
+    /**
      * 主线程等待双船自由下落，再布置冲击。
      * @param helper 本次测试场地
      * @param pause 是否在冲击期间暂停本维度的 Sable 求解

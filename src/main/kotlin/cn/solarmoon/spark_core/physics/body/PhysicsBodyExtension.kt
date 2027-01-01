@@ -3,6 +3,7 @@ package cn.solarmoon.spark_core.physics.body
 import cn.solarmoon.spark_core.animation.IAnimatable
 import cn.solarmoon.spark_core.api.physicsLevel
 import cn.solarmoon.spark_core.physics.PhysicsHost
+import cn.solarmoon.spark_core.physics.level.PhysicsWorld
 import cn.solarmoon.spark_core.physics.toBVector3f
 import cn.solarmoon.spark_core.physics.toVec3d
 import cn.solarmoon.spark_core.util.*
@@ -59,6 +60,21 @@ fun PhysicsCollisionObject.onCollideProcessed(handler: (PhysicsBodyEvent.Collide
         handler(event)
     }
 }
+
+/**
+ * 物理线程订阅本刚体的求解后接触，覆盖普通地形、移动平台和其他响应碰撞的刚体。
+ * @param handler 每个接触点在刚体 POST 前调用一次。流形点仅在回调内只读，跨步使用须复制所需值。
+ * @return 在物理线程调用 dispose() 退订。请在事件分发之外修改订阅和物理空间。
+ */
+fun PhysicsCollisionObject.onCollideSolved(handler: (PhysicsBodyEvent.Collide.Solved) -> Unit): Subscription {
+    // PRE 任务可能在本步成员遍历结束后给已入世的刚体注册监听。
+    if (hasAssignedNativeObject()) (collisionSpace as? PhysicsWorld)?.needsSolvedEvents = true
+    return onEvent<PhysicsBodyEvent.Collide.Solved> { handler(it) }
+}
+
+/** 物理线程按实际监听列表判断需求，最后一个监听器退订后列表可能为空。 */
+internal val PhysicsCollisionObject.hasSolvedListeners: Boolean
+    get() = !eventHandlers[PhysicsBodyEvent.Collide.Solved::class].isNullOrEmpty()
 
 fun PhysicsCollisionObject.onCollideEnded(handler: (PhysicsBodyEvent.Collide.Ended) -> Unit): Subscription {
     return onEvent<PhysicsBodyEvent.Collide.Ended> { event ->

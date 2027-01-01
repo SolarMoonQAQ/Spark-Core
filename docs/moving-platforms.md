@@ -73,6 +73,22 @@ val currentPoint = savedHit.resolve(level)?.toWorld(savedHit.localHit.location)
 
 ## 物理线程接触
 
+在物理线程用 `body.onCollideSolved` 逐点读取求解后的接触。它覆盖普通地形、移动平台以及其他启用碰撞响应的刚体，无需安装平台模组。每个物理子步先分发接触，再调用各刚体的 `onPostPhysicsTick`。要修改摩擦等求解参数，请使用求解前的 `onCollideProcessed`。
+
+```kotlin
+import cn.solarmoon.spark_core.physics.body.onCollideSolved
+
+val subscription = body.onCollideSolved { event ->
+    val surface = MovingPlatforms.surfaceOf(event.o2)
+    val normal = event.o2Point.getNormalWorld()
+    val impulse = event.o1Point.appliedImpulse // 法向冲量，单位 N·s
+    // surface 为 null 时，对方可能是普通地形。按需累计各接触点的冲量。
+}
+// 在物理线程结束监听时调用 subscription.dispose()
+```
+
+`o1` 是订阅方，`o2` 是对方，`o2Point` 的外法线指向订阅方。接触点仅在回调期间可读，事件包括侧壁和零法向冲量的点。需要全部支撑面时，可按法线和冲量筛选，按 `frame.samePlatform` 合并同一平台的多个点。每步的统计结果在刚体 POST 中读取。请在事件分发之外增删刚体、订阅或退订。
+
 在物理子步 POST 回调中，`MovingPlatforms.support(physicsLevel, body)` 返回竖向冲量最大的支撑平台。无有效支撑时返回 `null`。接触法线朝上的分量至少为 0.5 才计入支撑。使用接触点处的刚体速度减去 `frame.velocityAt(worldPoint)` 计算相对地速，单位为格/秒。平台角速度使用世界轴，单位为弧度/秒。
 
 `PlatformSurface` 由 Spark 提供，公开签名只使用 Spark、物理库和原版类型。可选平台模组缺席时，Java 类型匹配也可以直接执行。接触回调使用同一侧的刚体与流形点。若已有宿主，可用 `owner instanceof PlatformSurface platform` 匹配。只有碰撞体时使用 `surfaceOf`。
@@ -99,7 +115,11 @@ Sable 在预步将世界冲量转换到当前局部空间，按 1 kpg ≈ 1000 k
 
 ## 显式冲量
 
-在服务端主线程调用 `MovingPlatforms.applyImpulseAt`。世界作用点用格，世界冲量向量用 N·s，方向指向平台受力方向。Spark 按平台当前质心计算角冲量 `(作用点 − 质心) × 冲量`。传入质心可只施加平动冲量。单位换算由适配器完成，调用方无需乘物理步长、配置倍率或引擎质量系数。
+在服务端主线程调用以下接口。线冲量（N·s）和绕质心的角冲量（N·m·s）都沿世界坐标轴表示。单位换算由适配器完成，调用方无需乘物理步长、配置倍率或引擎质量系数。
+
+- `MovingPlatforms.applyImpulseAt(level, frame, point, impulse)` 在世界作用点（格）施加线冲量，自动计算角冲量 `(作用点 − 当前质心) × 冲量`。
+- `MovingPlatforms.applyImpulse(level, frame, linearImpulse, angularImpulse)` 一次提交两个分量。任一分量可为 `Vec3.ZERO`，两者同时为零时返回 `false`。只想平移时将角冲量设为零。
+- `MovingPlatforms.applyTorqueImpulse(level, frame, angularImpulse)` 只施加角冲量，等价于将线冲量设为 `Vec3.ZERO`。
 
 ```java
 // level 为 ServerLevel，hit 为本刻的 PlatformHit，blastCenter 为爆心世界坐标。
@@ -127,7 +147,8 @@ boolean accepted = MovingPlatforms.applyImpulseAt(level, hit.getFrame(), point, 
 `sable` 加载 Sable 1.2.2 和 Create 6.0.10-280，配套 Ponder 1.0.82。`sable-only` 单独加载 Sable。客户端使用独立的 `build/platform-runs/sable/client` 目录。Sable 的装配场地位于世界原点附近。远坐标用例只验证 Spark 与 Bullet 的变换和接触。
 
 - `sparkMovingPlatform` 在约一千三百万格处验证双精度承托、切向冲量和方块映射。`none` 要求所有平台适配器均未启用。
+- `sparkSolvedTerrain` 校验普通地形接触冲量与动量变化、POST 时序、退订和地面与平台侧壁的同一步接触。
 - `sparkRealDeck` 检查实际装配、长射线、遮挡和过滤、连续承托时的刚体复用以及换块后的接触材质。`sparkSealedDeck` 比较水下舱内外的实际湿滑系数。
 - `sparkDynamicDeck` 用两艘同形自由落体船做对照。60 kg 球体以相对甲板向下 8 m/s 的速度冲击其中一艘船质心以东一格的位置。按配置倍率验证船体动量，倍率为零时要求接触成立且两船的位移、倾角、竖直速度和角速度差均接近零。
-- `sparkDeckExplosion` 向自由下落的船体偏心施加显式冲量，检查平移增速、角速度、位移和转向。倍率为零时也要求完整响应。
+- `sparkDeckExplosion` 检查偏心冲击后的平移增速、角速度、位移和转向。`sparkDeckTorque` 对同形双船施加相反的角冲量，仅给第二艘附加线冲量，核对转向、角速度和质心运动。接触倍率为零时也要求完整响应。
 - `sparkCreateDeck` 与 `sparkMovingBearing` 验证机械轴承装拆、偏心点速度、承托、方块定位及旋转中材质与几何切换。

@@ -4,10 +4,23 @@ import com.jme3.bullet.collision.ManifoldPoints
 import com.jme3.math.Vector3f
 import com.simsilica.mathd.Vec3d
 
-class ManifoldPoint(
+class ManifoldPoint internal constructor(
     val id: Long,
-    val index: Int
+    index: Int,
+    private val readOnly: Boolean
 ) {
+    constructor(id: Long, index: Int) : this(id, index, false)
+
+    // A/B 侧编号与只读标志各占一字节，避免扩大每次接触创建的两个流形点对象。
+    private val side = index.toByte()
+    val index: Int get() = side.toInt()
+
+    /** 物理线程在求解前可写入流形。求解后写入会污染另一侧的读数和后续步的热启动。 */
+    private val writableId: Long
+        get() {
+            check(!readOnly) { "求解后的接触点只读" }
+            return id
+        }
 
     val appliedImpulse: Float
         get() = ManifoldPoints.getAppliedImpulse(id)
@@ -97,74 +110,74 @@ class ManifoldPoint(
     }
 
     fun setAppliedImpulse(impulse: Float) {
-        ManifoldPoints.setAppliedImpulse(id, impulse)
+        ManifoldPoints.setAppliedImpulse(writableId, impulse)
     }
 
     fun setAppliedImpulseLateral1(impulse: Float) {
-        ManifoldPoints.setAppliedImpulseLateral1(id, impulse)
+        ManifoldPoints.setAppliedImpulseLateral1(writableId, impulse)
     }
 
     fun setAppliedImpulseLateral2(impulse: Float) {
-        ManifoldPoints.setAppliedImpulseLateral2(id, impulse)
+        ManifoldPoints.setAppliedImpulseLateral2(writableId, impulse)
     }
 
     fun setCombinedFriction(friction: Float) {
-        ManifoldPoints.setCombinedFriction(id, friction)
+        ManifoldPoints.setCombinedFriction(writableId, friction)
     }
 
     fun setCombinedRestitution(restitution: Float) {
-        ManifoldPoints.setCombinedRestitution(id, restitution)
+        ManifoldPoints.setCombinedRestitution(writableId, restitution)
     }
 
     fun setCombinedRollingFriction(friction: Float) {
-        ManifoldPoints.setCombinedRollingFriction(id, friction)
+        ManifoldPoints.setCombinedRollingFriction(writableId, friction)
     }
 
     fun setCombinedSpinningFriction(friction: Float) {
-        ManifoldPoints.setCombinedSpinningFriction(id, friction)
+        ManifoldPoints.setCombinedSpinningFriction(writableId, friction)
     }
 
     fun setContactMotion1(motion: Float) {
-        ManifoldPoints.setContactMotion1(id, motion)
+        ManifoldPoints.setContactMotion1(writableId, motion)
     }
 
     fun setContactMotion2(motion: Float) {
-        ManifoldPoints.setContactMotion2(id, motion)
+        ManifoldPoints.setContactMotion2(writableId, motion)
     }
 
     fun setDistance(distance: Float) {
-        ManifoldPoints.setDistance1(id, distance)
+        ManifoldPoints.setDistance1(writableId, distance)
     }
 
     fun setFlags(bitmask: Int) {
-        ManifoldPoints.setFlags(id, bitmask)
+        ManifoldPoints.setFlags(writableId, bitmask)
     }
 
     fun setLateralFrictionDir1(direction: Vector3f) {
-        ManifoldPoints.setLateralFrictionDir1(id, direction)
+        ManifoldPoints.setLateralFrictionDir1(writableId, direction)
     }
 
     fun setLateralFrictionDir2(direction: Vector3f) {
-        ManifoldPoints.setLateralFrictionDir2(id, direction)
+        ManifoldPoints.setLateralFrictionDir2(writableId, direction)
     }
 
     fun setLocalPoint(locationVector: Vector3f) {
         if (index == 0) {
-            ManifoldPoints.setLocalPointA(id, locationVector)
+            ManifoldPoints.setLocalPointA(writableId, locationVector)
         } else {
-            ManifoldPoints.setLocalPointB(id, locationVector)
+            ManifoldPoints.setLocalPointB(writableId, locationVector)
         }
     }
 
     fun setNormalWorldOnB(normalVector: Vector3f) {
-        ManifoldPoints.setNormalWorldOnB(id, normalVector)
+        ManifoldPoints.setNormalWorldOnB(writableId, normalVector)
     }
 
     fun setPositionWorld(locationVector: Vector3f) {
         if (index == 0) {
-            ManifoldPoints.setPositionWorldOnA(id, locationVector)
+            ManifoldPoints.setPositionWorldOnA(writableId, locationVector)
         } else {
-            ManifoldPoints.setPositionWorldOnB(id, locationVector)
+            ManifoldPoints.setPositionWorldOnB(writableId, locationVector)
         }
     }
 
@@ -178,6 +191,7 @@ class ManifoldPoint(
     }
 
     fun setContactCalcArea3Points(setting: Boolean) {
+        check(!readOnly) { "求解后的接触点只读" }
         ManifoldPoints.setContactCalcArea3Points(setting)
     }
 
