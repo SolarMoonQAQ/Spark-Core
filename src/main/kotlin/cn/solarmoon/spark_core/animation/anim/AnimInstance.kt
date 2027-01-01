@@ -10,6 +10,7 @@ import cn.solarmoon.spark_core.api.submitImmediateTask
 import cn.solarmoon.spark_core.js.molang.JSMolangValue
 import cn.solarmoon.spark_core.js.molang.evalAsDouble
 import net.minecraft.nbt.CompoundTag
+import org.slf4j.LoggerFactory
 import ru.nsk.kstatemachine.event.Event
 import ru.nsk.kstatemachine.state.*
 import ru.nsk.kstatemachine.statemachine.createStdLibStateMachine
@@ -50,10 +51,17 @@ class AnimInstance(
     val state get() = AnimState.valueOf(lifecycleStateMachine.activeStates().firstOrNull()?.name?.uppercase() ?: "IDLE")
     val tag = CompoundTag()
     var time = 0.0f
+    /** 物理线程本步可推进的片段秒数，包含实例倍率和整体倍率。 */
+    internal var deltaSeconds = 0f
+        private set
+    private var invalidClockReported = false
     var speed = 1.0f
     var weight = 1.0f
+        set(value) { field = if (value.isFinite() && value > 0f) value else 0f }
+    internal var weightExpression: JSMolangValue? = null
     var currentWeight = 0.0f
         internal set
+    private var exitWeight = 0f
     var inTransitionTime = 0.15f
     var outTransitionTime = 0.15f
     var transitionTick = 0
@@ -79,11 +87,7 @@ class AnimInstance(
     val step get() = speed / tps
 
     val typedTime
-        get() = when (origin.loop) {
-            Loop.TRUE -> time % origin.animationLength
-            Loop.ONCE -> time
-            Loop.HOLD_ON_LAST_FRAME -> time
-        }
+        get() = if (origin.loop == Loop.TRUE || origin.animTimeUpdate != null) clipTime(time) else time
 
     // 绑定时复制轨道归属，物理步内仅读取调用方持有的组时间表。映射随实例走，允许交叉淡化。
     private var trackGroups: Map<String, Int> = emptyMap()
@@ -114,6 +118,7 @@ class AnimInstance(
     fun seek(seconds: Float) {
         require(seconds.isFinite())
         time = seconds
+        deltaSeconds = 0f
         for (notify in notifies) notify.seek(this)
     }
 
@@ -134,9 +139,9 @@ class AnimInstance(
         return if (local < 0f) local + length else local
     }
 
-    /** 旧播放器的表达式时间保留原换算。映射路径的插值和表达式都已使用片段内秒数。 */
+    /** 普通片段的表达式读取累计秒数，独立取时的骨骼读取本轨道的采样秒数。 */
     internal fun expressionTime(sampleTime: Float): Double =
-        if (groupSeconds == null) time.toDouble() / tps else sampleTime.toDouble()
+        if (groupSeconds == null) time.toDouble() else sampleTime.toDouble()
 
     val tps
         get() = if (holder.animLevel != null) {
@@ -208,6 +213,7 @@ class AnimInstance(
 
             exit.apply {
                 onEntry {
+                    exitWeight = currentWeight
                     transitionTick = outTransitionTick
                     if (it.event is AnimStateEvent.Finish) holder.animLevel?.submitImmediateTask {
                         triggerEvent(AnimEvent.End)
@@ -230,8 +236,7 @@ class AnimInstance(
 
     /**
      * 进入播放。持有者的 [IAnimatable.animLevel] 已关联 PhysicsLevel 时投递到物理线程，
-     * 否则退化为在调用线程直接处理事件（没有物理线程会驱动这个实例，故不引入并发；
-     * 同时消掉原先的裸 `!!`）。
+     * 无世界的实例在调用线程直接处理事件。
      */
     fun enter() {
         val event = AnimStateEvent.Start
@@ -252,16 +257,48 @@ class AnimInstance(
         } ?: lifecycleStateMachine.processEventBlocking(event)
     }
 
-    fun getProgress(physPartialTicks: Float = 0f) =
-        ((time + physPartialTicks * step) / (if (paused) time + step else maxLength)).coerceIn(0.0f, 1.0f)
-
-    fun step(overallSpeed: Float = 1.0f) {
-        if (paused || selfDriving) return
-        else time += step * overallSpeed
+    /** 用本步实际播放倍率外推进度。暂停、外部控制或显式定位时只读已提交时间。 */
+    fun getProgress(physPartialTicks: Float = 0f): Float {
+        if (maxLength <= 0f) return 0f
+        val extra = if (paused || selfDriving || speed == 0f || origin.animTimeUpdate != null) 0f
+            else physPartialTicks * deltaSeconds
+        return ((time + extra) / maxLength).coerceIn(0f, 1f)
     }
 
-    fun stepWeight() {
-        when (state) {
+    fun step(overallSpeed: Float = 1.0f) {
+        advanceTime(overallSpeed, false)
+    }
+
+    private fun clockFrozen(overallSpeed: Float) = paused || selfDriving || speed == 0f || overallSpeed == 0f
+
+    /** 物理线程在采样前提交一次共享时钟。淡入期间按零步长取姿态，外部控制和暂停时保留指定位置。 */
+    private fun advanceTime(overallSpeed: Float, entering: Boolean) {
+        if (clockFrozen(overallSpeed)) {
+            deltaSeconds = 0f
+            return
+        }
+        deltaSeconds = if (entering) 0f else step * overallSpeed
+        // 动态时钟读上次提交的累计秒数。组内骨骼可有自己的采样时刻，不能反向驱动共享时间。
+        val update = origin.animTimeUpdate
+        val next = if (update == null) time + deltaSeconds
+            else origin.constantTime ?: update.evalAsDouble(this, time).toFloat()
+        if (next.isFinite()) {
+            time = if (origin.loop == Loop.HOLD_ON_LAST_FRAME) next.coerceIn(0f, maxLength.coerceAtLeast(0f)) else next
+        } else if (!invalidClockReported) {
+            invalidClockReported = true
+            LoggerFactory.getLogger(AnimInstance::class.java)
+                .warn("动画时钟得到非有限值，保留上次的动画时间 {} 秒，anim_time_update={}", time, update)
+        }
+    }
+
+    fun stepWeight() = stepWeight(state)
+
+    /** 物理线程按本步采样时刻求权重。打断淡入时从已显示的权重继续淡出。 */
+    private fun stepWeight(phase: AnimState) {
+        if (phase == AnimState.ENTER || phase == AnimState.WORK) {
+            weightExpression?.let { weight = it.evalAsDouble(this).toFloat() }
+        }
+        when (phase) {
             AnimState.ENTER -> {
                 val progress = if (inTransitionTick <= 0) 1f else 1.0f - (transitionTick.toFloat() / inTransitionTick)
                 currentWeight = weight * progress
@@ -273,14 +310,15 @@ class AnimInstance(
 
             AnimState.EXIT -> {
                 val progress = if (outTransitionTick <= 0) 0f else transitionTick.toFloat() / outTransitionTick
-                currentWeight = weight * progress
+                currentWeight = exitWeight * progress
                 if (--transitionTick <= 0) {
                     currentWeight = 0.0f
                     lifecycleStateMachine.processEventBlocking(AnimStateEvent.TransitionFinish)
                 }
             }
 
-            else -> {}
+            AnimState.WORK -> currentWeight = weight
+            AnimState.IDLE -> Unit
         }
     }
 
@@ -296,6 +334,7 @@ class AnimInstance(
 
     fun refresh() {
         time = 0.0f
+        deltaSeconds = 0f
     }
 
     fun tick() {
@@ -304,25 +343,24 @@ class AnimInstance(
     }
 
     fun physTick(overallSpeed: Float = 1.0f) {
-        if (isInTransition) stepWeight()
-        else {
-            when (origin.loop) {
-                Loop.TRUE -> {
+        deltaSeconds = 0f
+        val phase = state
+        when (phase) {
+            AnimState.ENTER -> if (origin.animTimeUpdate != null) advanceTime(overallSpeed, true)
+            AnimState.EXIT -> Unit
+            AnimState.WORK -> when (origin.loop) {
+                Loop.TRUE -> step(overallSpeed)
+                Loop.ONCE -> if (time >= maxLength && !clockFrozen(overallSpeed)) {
+                    lifecycleStateMachine.processEventBlocking(AnimStateEvent.Finish)
+                    return
+                } else step(overallSpeed)
+                Loop.HOLD_ON_LAST_FRAME -> if (time < maxLength || origin.animTimeUpdate != null || speed * overallSpeed < 0f) {
                     step(overallSpeed)
                 }
-
-                Loop.ONCE -> {
-                    if (time <= maxLength) step(overallSpeed)
-                    else {
-                        lifecycleStateMachine.processEventBlocking(AnimStateEvent.Finish)
-                    }
-                }
-
-                Loop.HOLD_ON_LAST_FRAME -> {
-                    if (time < maxLength) step(overallSpeed)
-                }
             }
+            AnimState.IDLE -> return
         }
+        stepWeight(phase)
     }
 
     // 关键帧系统方法

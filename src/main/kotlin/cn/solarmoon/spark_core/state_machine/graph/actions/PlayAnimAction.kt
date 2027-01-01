@@ -1,14 +1,12 @@
 package cn.solarmoon.spark_core.state_machine.graph.actions
 
 import cn.solarmoon.spark_core.SparkCore
-import cn.solarmoon.spark_core.animation.anim.AnimEvent
 import cn.solarmoon.spark_core.animation.anim.AnimGroups
 import cn.solarmoon.spark_core.animation.anim.AnimInstance
 import cn.solarmoon.spark_core.animation.anim.animInstance
 import cn.solarmoon.spark_core.animation.state.AnimStateMachine
 import cn.solarmoon.spark_core.animation.state.MultiAnimStateMachine
 import cn.solarmoon.spark_core.js.molang.JSMolangValue
-import cn.solarmoon.spark_core.js.molang.evalAsDouble
 import cn.solarmoon.spark_core.state_machine.graph.StateAction
 import cn.solarmoon.spark_core.state_machine.graph.StateGraphController
 import com.mojang.serialization.Codec
@@ -53,7 +51,7 @@ class PlayAnimAction(
                 }
             }
             is AnimStateMachine -> {
-                // 原有 1:1 逻辑不变（保持现有 AnimGroups.LOCOMOTION 默认值）
+                // 单目标状态机使用基础运动层。
                 val target = controller.animatable
                 val instance = animInstance(target, animName) ?: return
                 instance.inTransitionTime = blendTime
@@ -72,14 +70,15 @@ class PlayAnimAction(
         }
     }
 
-    /** 动态权重：利用 AnimInstance 现有的 onEvent 机制，每 tick 重新求值 */
+    /** 纯常量在进入节点时写入，动态值由实例在物理步采样时求值。 */
     private fun applyWeightExpression(instance: AnimInstance) {
-        if (weightExpression != null) {
-            val exp = weightExpression
-            instance.onEvent<AnimEvent.Tick> {
-                weight = exp.evalAsDouble(this).toFloat()
-            }
+        val expression = weightExpression ?: return
+        val constant = when (expression.value) {
+            "true" -> 1f
+            "false" -> 0f
+            else -> expression.value.toFloatOrNull()
         }
+        if (constant != null) instance.weight = constant else instance.weightExpression = expression
     }
 
     companion object {

@@ -51,7 +51,7 @@ class TrackTimeTest {
         assertThrows(IllegalArgumentException::class.java) { anim.bindTrackTimes(mapOf("leg" to 2), seconds) }
         anim.clearTrackTimes()
         assertEquals(0.25, layer.blendBone("leg").position.y, 1e-6)
-        assertEquals(2.25 / anim.tps, layer.blendBone("body").position.y, 1e-6)
+        assertEquals(2.25, layer.blendBone("body").position.y, 1e-6)
     }
 
     @Test

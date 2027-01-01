@@ -16,6 +16,7 @@
 
 | 文档 | 依据 |
 | --- | --- |
+| [基岩版动画的取时与权重混合](已实现/anim_time_update_plan.md) | `AnimationClockTest`、`TrackTimeTest` 与 `DynamicBlendTest` 覆盖秒数、变速、`anim_time_update`、动态权重与增量混合。 |
 | [刚体接触点的双向摩擦验证](已实现/物理求解-接触点双向摩擦验证.md) | `ContactFrictionTest` 在双精度原生库上验证两行独立限幅、方向长度与自动选轴。 |
 | [传播音效的逐波面音速](已实现/传播音效-逐波面音速.md) | `SoundSourcePoint` 冻结音速，定点载荷与动态采样由 `SoundSourcePointTest` 校验。 |
 | [particle_camera_distance_plan.md](已实现/particle_camera_distance_plan.md) | Spark-Core 2.1.4 由 ParticleMolangContext 读取发射器和粒子的相机距离。ParticleCameraDistanceTest 覆盖坐标、上下文隔离与着色表达式。 |

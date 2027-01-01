@@ -1,8 +1,7 @@
 package cn.solarmoon.spark_core.animation.anim
 
-import cn.solarmoon.spark_core.util.toQuaternionf
 import cn.solarmoon.spark_core.util.toVec3
-import org.joml.Quaternionf
+import org.joml.Quaterniond
 import org.joml.Vector3f
 
 class AnimLayer {
@@ -27,7 +26,7 @@ class AnimLayer {
      */
     private var cachedBoneNames: Set<String>? = null
 
-    fun getBoneWeight(boneName: String): Float {
+    private fun containsBone(boneName: String): Boolean {
         // 惰性重建：避免每帧 O(n×m) 扫描 animations.all { bones.contains }
         var boneNames = cachedBoneNames
         if (boneNames == null) {
@@ -39,10 +38,13 @@ class AnimLayer {
             }
             cachedBoneNames = boneNames
         }
-        if (boneName !in boneNames) return 0.0f
-        if (animations.size == 1) return animations.maxOf { it.currentWeight }
-        // 多实例层：层权重必须与 [blendBone] 的层内分母同源，即「含该骨骼的参与实例权重和」，封顶 1。
-        // 恒返回 1.0f 时，层内分母（旧实现为全部实例权重和）与层权重不同源，参与实例会被压小或放大。
+        return boneName in boneNames
+    }
+
+    fun getBoneWeight(boneName: String): Float {
+        if (!containsBone(boneName)) return 0.0f
+        if (animations.size == 1) return animations.first().currentWeight.coerceAtMost(1f)
+        // 层间权重对参与该骨骼的实例求和并封顶，层内归一化保留各实例的相对权重。
         var participatingWeight = 0f
         for (anim in animations) {
             if (anim.origin.hasTransform(boneName)) participatingWeight += anim.currentWeight
@@ -55,56 +57,50 @@ class AnimLayer {
 
     val isPlaying get() = synchronized(animations) { animations.isNotEmpty() }
 
-    // ==== blendBone 热路径临时对象复用（仅在 physTick 中调用，物理线程串行安全） ====
-
-    /** 骨骼混合累积位移（每帧复用） */
-    private val tmpPos = Vector3f()
-    /** 骨骼混合累积缩放（每帧复用） */
-    private val tmpScale = Vector3f(1f)
-    /** 混合基旋转（每帧复用） */
-    private val tmpBoneBaseRot = Quaternionf()
-    /** 欧拉角结果暂存（每帧复用，避免 getEulerAnglesXYZ 内部分配） */
-    private val tmpEulerOut = Vector3f()
-    /** 缩放 sub 运算的临时 vec3（每帧复用） */
-    private val tmpScaleSub = Vector3f()
+    private val tmpClipRot = Quaterniond()
 
     fun blendBone(boneName: String): KeyAnimData {
-        val boneBaseRot = tmpBoneBaseRot.identity()
+        val pos = Vector3f()
+        val rot = Quaterniond()
+        val scale = Vector3f()
+        if (sampleBone(boneName, pos, rot, scale) == 0f) return KeyAnimData.IDENTITY
+        return KeyAnimData(pos.toVec3(), rot.toBoneAngles(), scale.toVec3())
+    }
 
-        val pos = tmpPos.zero()
-        val rot = boneBaseRot; var participatingWeight = 0f
-        // tmpScale 在此充当「缩放增量 Σ((scale_i − 1)·w_i)」的累加器，循环后原地归一化为最终缩放
-        val scaleDelta = tmpScale.zero()
+    /**
+     * 物理线程将层内姿态写入调用方复用的缓冲区。各片段在模型的 ZYX 旋转顺序下混合，层间直接传递四元数。
+     * @return 参与该骨骼的权重和，上限为 1。零表示本层没有贡献，调用方忽略缓冲区。
+     */
+    internal fun sampleBone(boneName: String, pos: Vector3f, rot: Quaterniond, scale: Vector3f): Float {
+        if (!containsBone(boneName)) return 0f
+        var participatingWeight = 0f
+        pos.zero()
+        scale.zero()
         animations.forEach {
+            val w = it.currentWeight
+            if (w == 0f) return@forEach
             val boneData = it.origin.getBoneAnimation(boneName) ?: return@forEach
             if (!boneData.hasTransform) return@forEach
-            val w = it.currentWeight
             val time = it.trackTime(boneName)
-            pos.add(boneData.getAnimPosAt(time, it).mul(w))
-            scaleDelta.add(boneData.getAnimScaleAt(time, it).mul(w)).sub(tmpScaleSub.set(w, w, w))
+            pos.fma(w, boneData.getAnimPosAt(time, it))
+            scale.fma(w, boneData.getAnimScaleAt(time, it))
 
             // 旋转按参与实例的原始权重归一（与位置/缩放同源，不变量）
-            val origRot = boneData.getAnimRotAt(time, it).toQuaternionf()
+            val angles = boneData.getAnimRotAt(time, it)
+            val origRot = tmpClipRot.rotationZYX(angles.z.toDouble(), angles.y.toDouble(), angles.x.toDouble())
             if (participatingWeight == 0f) {
                 rot.set(origRot)
             } else {
-                val t = w / (participatingWeight + w)
+                val t = w.toDouble() / (participatingWeight + w)
                 rot.slerp(origRot, t)
             }
             participatingWeight += w
         }
 
-        // 层内分母 = 含该骨骼的参与实例权重和（不再是「全部实例权重和」）。
-        // 进度由 AnimController 取用的层权重 [getBoneWeight] 用同一个和承担，故不与层内归一互相抵消。
-        if (participatingWeight <= 0f) {
-            return KeyAnimData.IDENTITY
-        }
+        if (participatingWeight <= 0f) return 0f
         pos.div(participatingWeight)
-        return KeyAnimData(
-            pos.toVec3(),
-            rot.getEulerAnglesXYZ(tmpEulerOut).toVec3(),
-            scaleDelta.div(participatingWeight).add(1f, 1f, 1f).toVec3()
-        )
+        scale.div(participatingWeight)
+        return participatingWeight.coerceAtMost(1f)
     }
 
     fun physicsTick(overallSpeed: Float) {
@@ -112,7 +108,7 @@ class AnimLayer {
             it.physTick(overallSpeed)
         }
 
-        // 仅当确实有动画被移除时才失效缓存，避免大部分 tick 的无意义重建
+        // 仅在实例离开本层时使骨骼名缓存失效。
         synchronized(animations) {
             if (animations.removeIf { it.state == AnimState.IDLE }) {
                 cachedBoneNames = null

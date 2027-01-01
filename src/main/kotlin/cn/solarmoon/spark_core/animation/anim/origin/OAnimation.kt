@@ -5,6 +5,7 @@ import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
 import net.minecraft.network.codec.ByteBufCodecs
 import net.minecraft.network.codec.StreamCodec
+import java.util.Optional
 
 /**
  * 单个动画，其中包括了该动画所需的所有骨骼变换
@@ -14,8 +15,12 @@ data class OAnimation @JvmOverloads constructor(
     val animationLength: Float,
     val bones: LinkedHashMap<String, OBoneAnimation>,
     val timeline: LinkedHashMap<Float, List<JSMolangValue>>,
-    val curves: LinkedHashMap<String, OScalarTrack> = linkedMapOf()
+    val curves: LinkedHashMap<String, OScalarTrack> = linkedMapOf(),
+    val animTimeUpdate: JSMolangValue? = null
 ) {
+
+    /** 资源加载时识别绝对秒数，物理线程直接读取常量。 */
+    internal val constantTime = animTimeUpdate?.value?.toFloatOrNull()
 
     /** 按资源提取权重轨道，避免每个子步重复扫描整份骨骼表。 */
     internal val ikTracks = buildMap {
@@ -65,8 +70,11 @@ data class OAnimation @JvmOverloads constructor(
                 OBoneAnimation.MAP_CODEC.optionalFieldOf("bones", LinkedHashMap()).forGetter { it.bones },
                 TIMELINE_CODEC.optionalFieldOf("timeline", LinkedHashMap()).forGetter { it.timeline },
                 Codec.unboundedMap(Codec.STRING, OScalarTrack.CODEC).xmap({ LinkedHashMap(it) }, { it })
-                    .optionalFieldOf("curves", linkedMapOf()).forGetter { it.curves }
-            ).apply(it, ::OAnimation)
+                    .optionalFieldOf("curves", linkedMapOf()).forGetter { it.curves },
+                JSMolangValue.CODEC.optionalFieldOf("anim_time_update").forGetter { Optional.ofNullable(it.animTimeUpdate) }
+            ).apply(it) { loop, length, bones, timeline, curves, update ->
+                OAnimation(loop, length, bones, timeline, curves, update.orElse(null))
+            }
         }
 
         @JvmStatic
@@ -79,8 +87,10 @@ data class OAnimation @JvmOverloads constructor(
             OBoneAnimation.MAP_STREAM_CODEC, OAnimation::bones,
             ByteBufCodecs.map(::LinkedHashMap, ByteBufCodecs.FLOAT, JSMolangValue.STREAM_CODEC.apply(ByteBufCodecs.list())), OAnimation::timeline,
             ByteBufCodecs.map(::LinkedHashMap, ByteBufCodecs.STRING_UTF8, OScalarTrack.STREAM_CODEC), OAnimation::curves,
-            ::OAnimation
-        )
+            ByteBufCodecs.optional(JSMolangValue.STREAM_CODEC), { Optional.ofNullable(it.animTimeUpdate) }
+        ) { loop, length, bones, timeline, curves, update ->
+            OAnimation(loop, length, bones, timeline, curves, update.orElse(null))
+        }
 
         @JvmStatic
         val MAP_STREAM_CODEC = ByteBufCodecs.map(::LinkedHashMap, ByteBufCodecs.STRING_UTF8, STREAM_CODEC)
