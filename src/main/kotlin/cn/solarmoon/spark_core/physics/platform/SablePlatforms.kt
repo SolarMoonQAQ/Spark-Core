@@ -57,9 +57,11 @@ private object SablePlatforms : PlatformSource {
         (helper.getContaining(level, x, z) as? SubLevel)?.view(level)
 
     /** 主线程取得与世界包围盒相交的刚性子世界，跳过失效实例。 */
-    override fun intersecting(level: Level, bounds: AABB): Iterable<PlatformView> {
+    override fun intersecting(level: Level, bounds: AABB, strict: Boolean): Iterable<PlatformView> {
         val box = BoundingBox3d(bounds.minX, bounds.minY, bounds.minZ, bounds.maxX, bounds.maxY, bounds.maxZ)
-        return helper.getAllIntersecting(level, box).mapNotNull { MovingPlatforms.guarded { (it as? SubLevel)?.view(level) } }
+        return helper.getAllIntersecting(level, box).mapNotNull {
+            if (strict) (it as? SubLevel)?.view(level) else MovingPlatforms.guarded { (it as? SubLevel)?.view(level) }
+        }
     }
 
     /** 主线程复制逻辑姿态，暂停时表面速度为零。区块访问限于当前子世界的地块。 */

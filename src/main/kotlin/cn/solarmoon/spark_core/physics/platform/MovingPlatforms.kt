@@ -4,6 +4,8 @@ import cn.solarmoon.spark_core.SparkCore
 import cn.solarmoon.spark_core.api.physicsLevelOrNull
 import cn.solarmoon.spark_core.physics.body.owner
 import cn.solarmoon.spark_core.physics.level.PhysicsLevel
+import cn.solarmoon.spark_core.util.PPhase
+import cn.solarmoon.spark_core.util.TaskSubmitOffice
 import com.jme3.bullet.collision.PhysicsCollisionObject
 import net.minecraft.core.BlockPos
 import net.minecraft.core.SectionPos
@@ -19,6 +21,7 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import net.minecraft.world.phys.shapes.VoxelShape
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Predicate
 
 /** 主线程借用的平台实例。区块读取器只允许访问属于该实例的已加载区块。 */
@@ -68,13 +71,15 @@ internal class PlatformView(
 
 /** 主线程按装置本地坐标冻结方块和碰撞形状。位姿每刻更新，方块表仅在结构失效时重建。 */
 internal class ContraptionView(
-    val frame: PlatformFrame,
+    var frame: PlatformFrame?,
     val bounds: AABB,
     val states: Map<BlockPos, BlockState>,
-    val shapes: Map<BlockPos, VoxelShape>
+    val shapes: Map<BlockPos, VoxelShape>,
+    val installed: AtomicBoolean
 ) {
     /** 主线程在装置局部空间按射线顺序检查碰撞形状，跳过过滤器指定的方块，未命中返回 null。 */
     fun clip(from: Vec3, to: Vec3, ignore: Predicate<BlockState>): PlatformHit? {
+        val frame = frame ?: return null
         // 长射线只遍历装置附近的局部方格，保留一格余量供边界面求交。
         val window = bounds.inflate(1.0)
         val start = frame.toLocal(if (window.distanceToSqr(from) == 0.0) from else window.clip(from, to).orElse(null) ?: return null)
@@ -102,8 +107,8 @@ internal interface PlatformSource {
     /** 主线程按方块存储区块坐标查宿主，普通区块返回 null。 */
     fun at(level: Level, x: Int, z: Int): PlatformView?
 
-    /** 主线程按世界包围盒（格）枚举已加载平台，未命中返回空集合。 */
-    fun intersecting(level: Level, bounds: AABB): Iterable<PlatformView>
+    /** 主线程按世界范围枚举已加载平台。预约要求严格采样，任一候选查询异常均使该轮预约失败。 */
+    fun intersecting(level: Level, bounds: AABB, strict: Boolean = false): Iterable<PlatformView>
 
     /** 主线程判断区块是否为引擎保留的存储空间。 */
     fun isStorage(level: Level, x: Int, z: Int): Boolean
@@ -147,7 +152,7 @@ class PlatformHit internal constructor(val frame: PlatformFrame, val localHit: B
     }
 }
 
-/** 主线程平台查询与施力入口。查询与物理激活范围无关，未安装平台模组时可直接调用。 */
+/** 移动平台查询与施力入口。主线程读取逻辑世界，物理线程查询已挂载的碰撞面。 */
 object MovingPlatforms {
     @Volatile
     @get:JvmSynthetic
@@ -178,7 +183,7 @@ object MovingPlatforms {
     @JvmStatic
     fun applyImpulseAt(level: ServerLevel, platform: PlatformFrame, worldPosition: Vec3, impulse: Vec3): Boolean {
         if (!worldPosition.lengthSqr().isFinite()) return false
-        return submitImpulse(level, platform, impulse) { center -> worldPosition.subtract(center).cross(impulse) }
+        return deliverImpulse(level, platform, impulse) { center -> worldPosition.subtract(center).cross(impulse) }
     }
 
     /**
@@ -192,7 +197,7 @@ object MovingPlatforms {
      */
     @JvmStatic
     fun applyImpulse(level: ServerLevel, platform: PlatformFrame, linearImpulse: Vec3, angularImpulse: Vec3): Boolean =
-        submitImpulse(level, platform, linearImpulse) { angularImpulse }
+        deliverImpulse(level, platform, linearImpulse) { angularImpulse }
 
     /**
      * 服务端主线程只改变平台角动量。
@@ -213,10 +218,16 @@ object MovingPlatforms {
      * @param angularAt 根据当前世界质心（格）给出世界角冲量（N·m·s）
      * @return 仅当校验通过且适配器接受本次请求时返回 true
      */
-    private inline fun submitImpulse(
+    private inline fun deliverImpulse(
         level: ServerLevel, platform: PlatformFrame, linear: Vec3, angularAt: (center: Vec3) -> Vec3
     ): Boolean {
-        if (!level.server.isSameThread || platform.entityId != null) return false
+        if (!level.server.isSameThread) {
+            if (shouldWarn("显式冲量线程")) {
+                SparkCore.LOGGER.warn("移动平台显式冲量调用线程错误：apply 接口限服务端主线程，物理线程请使用 submitImpulse 系列")
+            }
+            return false
+        }
+        if (platform.entityId != null) return false
         val linearSquared = linear.lengthSqr()
         if (!linearSquared.isFinite()) return false
         val adapter = source ?: return false
@@ -229,6 +240,55 @@ object MovingPlatforms {
                 adapter.applyImpulse(level, target, linear, angular)
         } == true
     }
+
+    /**
+     * 物理线程或主线程提交偏心冲量。固定作用时刻的世界力臂，主线程核实目标后交付。
+     * @param level 目标服务端维度
+     * @param platform 产生冲量的子步或命中时刻的平台快照
+     * @param worldPosition 与快照同一时刻的世界作用点，单位为格
+     * @param impulse 世界线冲量，单位为 N·s
+     * @return 仅表示提交成功，最终拒绝条件同 [submitImpulse]
+     */
+    @JvmStatic
+    fun submitImpulseAt(level: ServerLevel, platform: PlatformFrame, worldPosition: Vec3, impulse: Vec3): Boolean {
+        if (!worldPosition.lengthSqr().isFinite()) return false
+        val arm = worldPosition.subtract(platform.worldPivot)
+        return submitImpulse(level, platform, impulse, arm.cross(impulse))
+    }
+
+    /**
+     * 物理线程或主线程向维度任务队列提交一次显式冲量。调用方无需等待或重试。
+     * @param level 目标服务端维度
+     * @param platform 产生冲量时的平台快照
+     * @param linearImpulse 世界线冲量，单位为 N·s
+     * @param angularImpulse 绕快照质心的世界角冲量，单位为 N·m·s
+     * @return true 仅表示进入主线程队列。无效输入、装置、缺少适配器或队列关闭返回 false。
+     *         执行时目标静态、暂停、离场或身份失效会丢弃该次请求。
+     */
+    @JvmStatic
+    fun submitImpulse(level: ServerLevel, platform: PlatformFrame, linearImpulse: Vec3, angularImpulse: Vec3): Boolean {
+        if (platform.entityId != null || source == null) return false
+        val linear = linearImpulse.lengthSqr()
+        val angular = angularImpulse.lengthSqr()
+        if (!linear.isFinite() || !angular.isFinite() || (linear == 0.0 && angular == 0.0)) return false
+        val office = level as TaskSubmitOffice
+        if (office.isTaskOfficeClosed) return false
+        val queued = office.submitImmediateTaskFuture(PPhase.ALL) {
+            applyImpulse(level, platform, linearImpulse, angularImpulse)
+        }
+        return !queued.isCompletedExceptionally
+    }
+
+    /**
+     * 物理线程或主线程只提交角冲量。
+     * @param level 目标服务端维度
+     * @param platform 产生冲量时的平台快照
+     * @param angularImpulse 绕质心的世界角冲量，单位为 N·m·s
+     * @return 同 [submitImpulse]，零向量返回 false
+     */
+    @JvmStatic
+    fun submitTorqueImpulse(level: ServerLevel, platform: PlatformFrame, angularImpulse: Vec3): Boolean =
+        submitImpulse(level, platform, Vec3.ZERO, angularImpulse)
 
     /** 主线程隔离可选模组查询，接口链接故障与本次查询异常独立报告。 */
     @JvmSynthetic
@@ -244,6 +304,13 @@ object MovingPlatforms {
 
     private val lastWarnings = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** 主线程或平台引擎线程按故障类别限频，每类每十秒至多一次。 */
+    private fun shouldWarn(reason: String): Boolean {
+        val now = System.nanoTime()
+        val last = lastWarnings.putIfAbsent(reason, now)
+        return last == null || (now - last >= 10_000_000_000L && lastWarnings.replace(reason, last, now))
+    }
+
     /**
      * 主线程或平台引擎线程按故障类别限频，每类每十秒至多一次。
      * @param reason 固定的故障类别
@@ -252,9 +319,7 @@ object MovingPlatforms {
      */
     @JvmSynthetic
     internal fun warn(reason: String, detail: String?, error: Throwable? = null) {
-        val now = System.nanoTime()
-        val last = lastWarnings.putIfAbsent(reason, now)
-        if (last != null && (now - last < 10_000_000_000L || !lastWarnings.replace(reason, last, now))) return
+        if (!shouldWarn(reason)) return
         SparkCore.LOGGER.warn("Sable $reason 失败，$detail", error)
     }
 
@@ -289,6 +354,26 @@ object MovingPlatforms {
     fun invalidate(level: ServerLevel, pos: BlockPos) {
         if (source == null) return
         level.physicsLevelOrNull?.platformTerrain?.invalidate(SectionPos.of(pos))
+    }
+
+    /**
+     * 服务端主线程在刚体入场前预约已加载平台，保存返回的句柄并逐刻查询。普通地形独立调度。
+     * @param level 目标维度
+     * @param bounds 固定世界范围，单位为格，每边大于零且至多 256 格
+     * @param holdGameTicks 登记后保留的 MC 游戏刻数，必须为正，不申请外部存储区块票
+     * @return 本次独立预约。用 isReady 检查就绪，renew 续期，release 提前释放
+     * @throws IllegalStateException 调用线程不属于目标服务器
+     * @throws IllegalArgumentException 范围或时长无效
+     */
+    @JvmStatic
+    fun prepareTerrain(level: ServerLevel, bounds: AABB, holdGameTicks: Int): PlatformTerrainTicket {
+        check(level.server.isSameThread) { "地形预约须在服务端主线程创建" }
+        require(holdGameTicks > 0) { "预约游戏刻数必须为正" }
+        require(bounds.xsize > 0.0 && bounds.xsize <= 256.0 && bounds.ysize > 0.0 && bounds.ysize <= 256.0 &&
+            bounds.zsize > 0.0 && bounds.zsize <= 256.0) { "预约世界包围盒每边须在 (0, 256] 格内" }
+        val ticket = PlatformTerrainTicket(level, bounds, holdGameTicks)
+        level.physicsLevelOrNull?.platformTerrain?.schedule(ticket)
+        return ticket
     }
 
     /**
@@ -331,6 +416,21 @@ object MovingPlatforms {
         frameAt(level, BlockPos.containing(point))?.toWorld(point) ?: point
 
     /**
+     * 物理线程按当前子步的碰撞体世界包围盒筛选平台，每个平台返回一个可跨节查询的接触面。
+     * @param physics 当前物理世界
+     * @param bounds 世界查询范围，单位为格
+     * @param result 先清空再写入的结果列表，高频探测时可按车辆复用
+     * @return 传入的列表，未命中时为空。接触面仅限本子步读取，精确顶高用 PlatformSurface.collisionTop
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun surfacesIn(physics: PhysicsLevel, bounds: AABB, result: MutableList<PlatformSurface> = ArrayList()): List<PlatformSurface> {
+        result.clear()
+        physics.platformContacts?.intersecting(bounds, result)
+        return result
+    }
+
+    /**
      * 主线程枚举区域内的平台，供爆炸、范围搜索等逻辑逐个平台逆变换查询。
      * @param level 所属维度
      * @param bounds 世界包围盒，单位为格
@@ -339,7 +439,7 @@ object MovingPlatforms {
     @JvmStatic
     fun intersecting(level: Level, bounds: AABB): List<PlatformFrame> = buildList {
         guarded { source?.intersecting(level, bounds) }?.mapTo(this) { it.frame }
-        contraptions?.get(level)?.values?.forEach { if (it.bounds.intersects(bounds)) add(it.frame) }
+        contraptions?.get(level)?.values?.forEach { if (it.bounds.intersects(bounds)) it.frame?.let(::add) }
     }
 
     /**
